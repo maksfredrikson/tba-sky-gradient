@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="utf-8"><title>TBA Sky render</title><link rel="icon" href="data:,"></head>
+<body style="margin:0;background:#1A1E23">
+<script src="tba-sky.js"></script>
+<script>
+/* Driven by tools/render.cjs: reads a job from the address, makes the files, posts them back to the tool. */
+(async function () {
+  var Ex = window.TBASkyExport;
+  function post(what, name, body) { return fetch('/__' + what + '?name=' + encodeURIComponent(name || ''), { method: 'POST', body: body }); }
+  try {
+    var job = JSON.parse(decodeURIComponent(location.hash.slice(1)));
+    if (job.cpu) Ex.drawScene.cpu = true;
+    var info = { renderer: Ex.rendererKind(), files: [] }, i;
+    for (i = 0; i < job.items.length; i++) {
+      var it = job.items[i];
+      if (it.kind === 'still') {
+        await post('save', it.name, await Ex.still(it));
+        info.files.push(it.name);
+      } else if (it.kind === 'video') {
+        var last = 0;
+        it.onProgress = function (done, total) { if (done - last >= 30 || done === total) { last = done; post('log', '', 'frame ' + done + ' of ' + total); } };
+        var r = await Ex.video(it);
+        await post('save', it.name, r.blob);
+        info.files.push(it.name); info.video = r.info;
+      } else if (it.kind === 'frames') {
+        it.onFrame = function (blob, index) { return post('save', it.name.replace('%', String(index + 1).padStart(5, '0')), blob); };
+        var f = await Ex.frames(it);
+        info.files.push(it.name + ' (' + f.frames + ' frames)');
+      }
+    }
+    await post('done', '', JSON.stringify(info));
+  } catch (err) {
+    await post('error', '', String(err && err.stack ? err.stack : err));
+  }
+})();
+</script>
+</body>
+</html>

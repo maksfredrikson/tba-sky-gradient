@@ -1,0 +1,490 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TBA Sky Gradient</title>
+<meta name="claude:search" content="A live model of the clear, cloudless sky across 24 hours, made for The Breathing App. Scrub the day or play it as a loop, change place, season, framing and colour look, see it at phone size, and save stills, video and gradient stops. A dark page with a tall sky frame, a strip showing the whole day, and a column of sliders. Also a sky gradient simulator, a day and night cycle, sunset and twilight colours.">
+<link rel="icon" href="data:,">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Lato:wght@400;700&family=Merriweather:wght@300;400&display=swap" rel="stylesheet">
+<style>
+:root {
+  --ink: #1A1E23;      /* the app's black: the page, and what lies below the horizon */
+  --panel: #20262D;    /* the column of controls */
+  --well: #14181C;     /* the area behind the sky frame: darker, so the frame is judged against neutral */
+  --line: #36404A;     /* hairlines, slider tracks */
+  --text: #E9EDF0;
+  --muted: #98A4AE;
+  --accent: #F0B37E;   /* dusk sand, the one accent: whatever is active */
+  --display: 'Merriweather', Georgia, 'Times New Roman', serif;
+  --body: 'Lato', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif;
+  /* layout: the sky frame owns the left, the day strip sits under it, one column of controls on the right */
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+body { background: var(--ink); color: var(--text); font: 14px/1.45 var(--body); -webkit-font-smoothing: antialiased; }
+button, select, input { font: inherit; color: inherit; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+.app { display: grid; grid-template-columns: minmax(0, 1fr) 340px; height: 100%; }
+.stage { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; min-width: 0; min-height: 0; }
+.top { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; padding: 14px 20px 10px; }
+.top .brand { color: var(--muted); font-size: 11px; letter-spacing: .14em; text-transform: uppercase; }
+.top h1 { margin: 2px 0 0; font: 300 21px/1.2 var(--display); text-wrap: balance; }
+.top .meter { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+.wrap { position: relative; min-height: 0; background: var(--well); display: grid; place-items: center; overflow: hidden; }
+.frame { position: relative; overflow: hidden; border-radius: 6px; box-shadow: 0 0 0 1px rgba(255, 255, 255, .07), 0 18px 50px rgba(0, 0, 0, .45); background: var(--ink); }
+.frame.phone { border-radius: 30px; }
+.frame canvas { display: block; width: 100%; height: 100%; }
+.hint { position: absolute; left: 50%; bottom: 24px; transform: translateX(-50%); padding: 6px 12px; border-radius: 99px; background: rgba(20, 24, 28, .6); color: var(--text); font-size: 12px; white-space: nowrap; pointer-events: none; display: none; }
+
+.transport { padding: 12px 20px 16px; display: grid; gap: 10px; }
+.now { display: flex; align-items: baseline; gap: 14px; flex-wrap: wrap; }
+.now .clock { font: 300 30px/1 var(--display); font-variant-numeric: tabular-nums; }
+.now .phase { color: var(--accent); font-weight: 700; }
+.now .sun { color: var(--muted); font-variant-numeric: tabular-nums; }
+.day { position: relative; height: 46px; border-radius: 6px; overflow: hidden; box-shadow: 0 0 0 1px rgba(255, 255, 255, .07); }
+.day canvas { display: block; width: 100%; height: 100%; }
+.scrub { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; padding: 0; background: transparent; -webkit-appearance: none; appearance: none; cursor: ew-resize; }
+.scrub::-webkit-slider-runnable-track { height: 100%; background: transparent; }
+.scrub::-moz-range-track { height: 100%; background: transparent; }
+.scrub::-webkit-slider-thumb { -webkit-appearance: none; width: 3px; height: 46px; border-radius: 2px; background: #fff; box-shadow: 0 0 0 1px rgba(0, 0, 0, .5); }
+.scrub::-moz-range-thumb { width: 3px; height: 46px; border: 0; border-radius: 2px; background: #fff; box-shadow: 0 0 0 1px rgba(0, 0, 0, .5); }
+.hours { display: flex; justify-content: space-between; color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; margin-top: -4px; }
+.controls { display: flex; align-items: center; gap: 10px 14px; flex-wrap: wrap; }
+.controls label { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); }
+
+.btn { border: 1px solid var(--line); background: transparent; border-radius: 8px; padding: 7px 12px; cursor: pointer; }
+.btn:hover { border-color: var(--muted); }
+.btn.go { background: var(--accent); border-color: var(--accent); color: var(--ink); font-weight: 700; min-width: 76px; }
+.btn[disabled] { opacity: .45; cursor: default; }
+select { background: var(--ink); border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; }
+input[type="checkbox"] { accent-color: var(--accent); width: 15px; height: 15px; margin: 0; }
+
+.panel { overflow-y: auto; border-left: 1px solid var(--line); background: var(--panel); padding: 6px 18px 28px; }
+.panel section { padding: 14px 0 16px; border-bottom: 1px solid var(--line); display: grid; gap: 9px; }
+.panel section:last-child { border-bottom: 0; }
+.panel h2 { margin: 0 0 2px; font-size: 11px; font-weight: 700; letter-spacing: .14em; text-transform: uppercase; color: var(--muted); }
+.row { display: grid; grid-template-columns: 112px minmax(0, 1fr) 52px; align-items: center; gap: 10px; }
+.row .val { text-align: right; color: var(--muted); font-variant-numeric: tabular-nums; font-size: 13px; }
+.row.pick { grid-template-columns: 112px minmax(0, 1fr); }
+.row.pick select { width: 100%; }
+.chips { display: flex; gap: 6px; flex-wrap: wrap; }
+.chip { border: 1px solid var(--line); background: transparent; border-radius: 99px; padding: 4px 11px; cursor: pointer; font-size: 13px; }
+.chip:hover { border-color: var(--muted); }
+.chip[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
+.note { color: var(--muted); font-size: 12.5px; margin: 0; max-width: 62ch; }
+.check { display: flex; align-items: center; gap: 8px; }
+.out { width: 100%; min-height: 64px; resize: vertical; background: var(--ink); border: 1px solid var(--line); border-radius: 8px; padding: 8px; font: 11.5px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--muted); }
+.status { color: var(--text); font-size: 12.5px; min-height: 18px; margin: 0; }
+
+input[type="range"]:not(.scrub) { -webkit-appearance: none; appearance: none; width: 100%; height: 18px; margin: 0; background: transparent; cursor: pointer; }
+input[type="range"]:not(.scrub)::-webkit-slider-runnable-track { height: 2px; background: var(--line); border-radius: 2px; }
+input[type="range"]:not(.scrub)::-moz-range-track { height: 2px; background: var(--line); border-radius: 2px; }
+input[type="range"]:not(.scrub)::-webkit-slider-thumb { -webkit-appearance: none; width: 14px; height: 14px; margin-top: -6px; border-radius: 50%; background: var(--text); }
+input[type="range"]:not(.scrub)::-moz-range-thumb { width: 14px; height: 14px; border: 0; border-radius: 50%; background: var(--text); }
+
+/* fill the screen: only the sky is left */
+.app.clean .top, .app.clean .transport, .app.clean .panel { display: none; }
+.app.clean { display: block; }
+.app.clean .stage { display: block; height: 100%; }
+.app.clean .wrap { position: fixed; inset: 0; width: auto; height: auto; max-height: none; aspect-ratio: auto; }
+.app.clean .frame { border-radius: 0; box-shadow: none; }
+.app.clean .hint { display: block; animation: fade 3.2s forwards; }
+@keyframes fade { 0%, 60% { opacity: 1; } 100% { opacity: 0; } }
+
+@media (max-width: 860px) {
+  html, body { height: auto; }
+  .app { display: block; height: auto; }
+  .stage { display: block; }
+  .wrap { aspect-ratio: 4 / 5; max-height: 660px; width: 100%; }
+  .panel { border-left: 0; border-top: 1px solid var(--line); overflow: visible; }
+  .app.clean, .app.clean .stage { height: 100%; }
+}
+@media (prefers-reduced-motion: reduce) { .app.clean .hint { animation: none; } }
+</style>
+</head>
+<body>
+<div class="app" id="app">
+  <main class="stage">
+    <header class="top">
+      <div>
+        <div class="brand">The Breathing App</div>
+        <h1>Sky gradient</h1>
+      </div>
+      <div class="meter" id="meter">starting</div>
+    </header>
+
+    <div class="wrap" id="wrap">
+      <div class="frame phone" id="frame"><canvas id="sky" aria-label="The sky at the chosen time"></canvas></div>
+      <div class="hint" id="hint">Tap to bring the controls back</div>
+    </div>
+
+    <section class="transport" aria-label="Time of day">
+      <div class="now">
+        <span class="clock" id="clock">17:30</span>
+        <span class="phase" id="phase">Golden hour</span>
+        <span class="sun" id="sun">sun 6.0&deg; up</span>
+      </div>
+      <div>
+        <div class="day">
+          <canvas id="strip" aria-hidden="true"></canvas>
+          <input class="scrub" id="hour" type="range" min="0" max="24" step="0.005" value="17.5" aria-label="Time of day, in hours">
+        </div>
+      </div>
+      <div class="hours" aria-hidden="true"><span>00</span><span>03</span><span>06</span><span>09</span><span>12</span><span>15</span><span>18</span><span>21</span><span>24</span></div>
+      <div class="controls">
+        <button class="btn go" id="play" type="button">Play</button>
+        <label for="loop">Run <select id="loop">
+          <option value="day">the whole day</option>
+          <option value="dawn">dawn only</option>
+          <option value="dusk">dusk only</option>
+        </select></label>
+        <label for="speed">in <select id="speed">
+          <option value="20">20 seconds</option>
+          <option value="40">40 seconds</option>
+          <option value="60" selected>1 minute</option>
+          <option value="120">2 minutes</option>
+          <option value="300">5 minutes</option>
+          <option value="600">10 minutes</option>
+          <option value="3600">1 hour</option>
+          <option value="86400">24 hours</option>
+        </select></label>
+        <label class="check" for="linger"><input id="linger" type="checkbox" checked> Linger at dawn and dusk</label>
+        <button class="btn" id="clean" type="button">Fill the screen</button>
+      </div>
+    </section>
+  </main>
+
+  <aside class="panel" aria-label="Settings">
+    <section>
+      <h2>Place and season</h2>
+      <div class="row"><label for="lat">Latitude</label><input id="lat" type="range" min="-70" max="70" step="1"><span class="val" id="lat-v"></span></div>
+      <div class="row"><label for="doy">Date</label><input id="doy" type="range" min="1" max="365" step="1"><span class="val" id="doy-v"></span></div>
+      <div class="chips" id="seasons">
+        <button class="chip" type="button" data-doy="80">March equinox</button>
+        <button class="chip" type="button" data-doy="172">June solstice</button>
+        <button class="chip" type="button" data-doy="355">December solstice</button>
+      </div>
+      <p class="note" id="daylight"></p>
+    </section>
+
+    <section>
+      <h2>Frame</h2>
+      <div class="row pick"><label for="size">Size</label><select id="size"></select></div>
+      <div class="row pick"><label for="mode">Shape</label><select id="mode">
+        <option value="window">A window on the sky</option>
+        <option value="dome">The whole sky as a disc</option>
+      </select></div>
+      <div class="row pick" id="facing-row"><label for="facing">Looking</label><select id="facing">
+        <option value="W">West, where the sun sets</option>
+        <option value="E">East, where the sun rises</option>
+        <option value="S">South</option>
+        <option value="N">North</option>
+        <option value="sun">Always toward the sun</option>
+        <option value="side">Always side on to the sun</option>
+        <option value="away">Always away from the sun</option>
+      </select></div>
+      <div class="row" id="top-row"><label for="top">Sky shown</label><input id="top" type="range" min="15" max="90" step="1"><span class="val" id="top-v"></span></div>
+      <div class="row" id="horizon-row"><label for="horizon">Horizon at</label><input id="horizon" type="range" min="0.5" max="1" step="0.01"><span class="val" id="horizon-v"></span></div>
+      <div class="row"><label for="curve">Low sky room</label><input id="curve" type="range" min="1" max="3" step="0.05"><span class="val" id="curve-v"></span></div>
+    </section>
+
+    <section>
+      <h2>Look</h2>
+      <div class="chips" id="looks">
+        <button class="chip" type="button" data-look="tba">TBA</button>
+        <button class="chip" type="button" data-look="measured">Measured</button>
+      </div>
+      <div class="row"><label for="exposure">Brightness</label><input id="exposure" type="range" min="-1.5" max="1.5" step="0.05"><span class="val" id="exposure-v"></span></div>
+      <div class="row"><label for="saturation">Saturation</label><input id="saturation" type="range" min="0.5" max="1.7" step="0.01"><span class="val" id="saturation-v"></span></div>
+      <div class="row"><label for="teal">Sea blue</label><input id="teal" type="range" min="0" max="1" step="0.01"><span class="val" id="teal-v"></span></div>
+      <div class="row"><label for="glow">Sun glow</label><input id="glow" type="range" min="0" max="1.5" step="0.01"><span class="val" id="glow-v"></span></div>
+      <div class="row"><label for="duskContrast">Dusk contrast</label><input id="duskContrast" type="range" min="0.3" max="1" step="0.01"><span class="val" id="duskContrast-v"></span></div>
+      <div class="row"><label for="dayContrast">Day contrast</label><input id="dayContrast" type="range" min="0.5" max="1.1" step="0.01"><span class="val" id="dayContrast-v"></span></div>
+      <div class="row"><label for="nightKey">Night level</label><input id="nightKey" type="range" min="0.004" max="0.06" step="0.001"><span class="val" id="nightKey-v"></span></div>
+      <div class="row"><label for="grain">Grain</label><input id="grain" type="range" min="0" max="0.06" step="0.002"><span class="val" id="grain-v"></span></div>
+      <label class="check" for="mesopic"><input id="mesopic" type="checkbox"> Dim light loses colour and turns blue</label>
+      <label class="check" for="dither"><input id="dither" type="checkbox"> Fine noise against banding</label>
+    </section>
+
+    <section>
+      <h2>Save</h2>
+      <div class="chips">
+        <button class="btn" id="save-png" type="button">Still (PNG)</button>
+        <button class="btn" id="save-mp4" type="button">Video (MP4)</button>
+      </div>
+      <div class="row pick"><label for="len">Video length</label><select id="len">
+        <option value="8">8 seconds</option>
+        <option value="12">12 seconds</option>
+        <option value="20" selected>20 seconds</option>
+        <option value="30">30 seconds</option>
+        <option value="60">60 seconds</option>
+      </select></div>
+      <div class="row pick"><label for="fps">Frames a second</label><select id="fps">
+        <option value="30" selected>30</option>
+        <option value="60">60</option>
+      </select></div>
+      <p class="note">Both are saved at the full size chosen under Frame. The video is the run chosen under the sky: the whole day loops without a seam. Video always carries a little grain, because a video encoder turns a dark smooth sky into bands without it.</p>
+      <div class="chips">
+        <button class="chip" id="copy-css" type="button">Copy CSS gradient</button>
+        <button class="chip" id="copy-stops" type="button">Copy gradient stops</button>
+        <button class="chip" id="copy-scene" type="button">Copy these settings</button>
+      </div>
+      <textarea class="out" id="out" readonly aria-label="The last text copied"></textarea>
+      <p class="status" id="status" role="status" aria-live="polite"></p>
+    </section>
+
+    <section>
+      <h2>What this is</h2>
+      <p class="note">The colours come from a physical model of clear air: sunlight scattered by air and haze and filtered by ozone, worked out once and stored as a small table. The look on top is art direction. Times are solar time: 12:00 is the sun at its highest.</p>
+    </section>
+  </aside>
+</div>
+
+<script src="tba-sky.js"></script>
+<script>
+(function () {
+  'use strict';
+  var Sky = window.TBASky, GL = window.TBASkyGL, Ex = window.TBASkyExport;
+  function $(id) { return document.getElementById(id); }
+  var reduce = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+
+  var state = {
+    hour: 17.5, latitude: 40, dayOfYear: 80,
+    playing: !reduce, loop: 'day', seconds: 60, linger: true,
+    size: 'phone', lookName: 'tba', facing: 'W', transparent: true,
+    look: Sky.merge(Sky.LOOK, Sky.LOOKS.tba),
+    view: { mode: 'window', heading: 0, compass: 270, span: 40, top: 90, horizon: 1, curve: 1.5 }
+  };
+  var FACING = { W: [0, 270], E: [0, 90], S: [0, 180], N: [0, 0], sun: [0, null], side: [90, null], away: [180, null] };
+  var canvas = $('sky'), frame = $('frame'), wrap = $('wrap'), app = $('app');
+  var renderer = GL.create(canvas), dirty = true, stripDirty = true, clean = false, pace = null, u = 0, frameCount = 0;
+  if (renderer.kind === 'cpu') renderer.scale = 0.2;
+
+  function sizeNow() { var i; for (i = 0; i < Ex.SIZES.length; i++) if (Ex.SIZES[i].id === state.size) return Ex.SIZES[i]; return Ex.SIZES[0]; }
+  function scene() { return { hour: state.hour, latitude: state.latitude, dayOfYear: state.dayOfYear, look: state.look, view: state.view }; }
+  /* the same scene with only what differs from the defaults: short enough to paste into a message or a command */
+  function sceneBrief() {
+    var look = {}, k;
+    for (k in state.look) if (JSON.stringify(state.look[k]) !== JSON.stringify(Sky.LOOK[k])) look[k] = state.look[k];
+    return { hour: Math.round(state.hour * 1000) / 1000, latitude: state.latitude, dayOfYear: state.dayOfYear, look: look, view: state.view };
+  }
+
+  /* ---------- layout ---------- */
+  function layout() {
+    var size = sizeNow(), cw, ch;
+    if (clean) { cw = wrap.clientWidth; ch = wrap.clientHeight; }
+    else {
+      var k = Math.min((wrap.clientWidth - 40) / size.width, (wrap.clientHeight - 40) / size.height);
+      cw = Math.max(60, Math.floor(size.width * k)); ch = Math.max(60, Math.floor(size.height * k));
+    }
+    frame.style.width = cw + 'px'; frame.style.height = ch + 'px';
+    frame.className = 'frame' + (/phone|store/.test(size.id) && !clean ? ' phone' : '');
+    var dpr = Math.min(window.devicePixelRatio || 1, 2), W = Math.max(2, Math.round(cw * dpr)), H = Math.max(2, Math.round(ch * dpr));
+    if (canvas.width !== W || canvas.height !== H) { canvas.width = W; canvas.height = H; }
+    dirty = true; stripDirty = true;
+  }
+
+  /* ---------- drawing ---------- */
+  function two(n) { return (n < 10 ? '0' : '') + n; }
+  function clock(hour) { var m = Math.round(hour * 60) % 1440; return two(Math.floor(m / 60)) + ':' + two(m % 60); }
+  function draw() {
+    var U = Sky.frame(scene(), canvas.width, canvas.height, state.playing ? frameCount % 4096 : 0), sun = U.sunPosition;
+    renderer.draw(U);
+    $('clock').textContent = clock(state.hour);
+    $('phase').textContent = Sky.phase(sun.elevation, sun.rising);
+    $('sun').textContent = 'sun ' + Math.abs(sun.elevation).toFixed(1) + '° ' + (sun.elevation >= 0 ? 'up' : 'below the horizon');
+    var slider = $('hour');
+    if (document.activeElement !== slider || state.playing) slider.value = state.hour;
+  }
+  /* the whole day at a glance: every column is the sky's gradient at that time */
+  var small = document.createElement('canvas');
+  function drawStrip() {
+    var c = $('strip'), dpr = Math.min(window.devicePixelRatio || 1, 2), W = Math.max(60, Math.round(c.clientWidth * dpr)), H = Math.max(10, Math.round(c.clientHeight * dpr));
+    if (c.width !== W || c.height !== H) { c.width = W; c.height = H; }
+    var cols = 288, rows = 10, img = new ImageData(cols, rows), px = [0, 0, 0, 1], x, y;
+    var view = Sky.merge(state.view, { mode: 'window' });
+    for (x = 0; x < cols; x++) {
+      var sun = Sky.sunPosition({ hour: (x + 0.5) / cols * 24, latitude: state.latitude, dayOfYear: state.dayOfYear });
+      var U = Sky.uniforms(Sky.prepare(sun.elevation, state.look), view, 2, rows, sun.azimuth);
+      for (y = 0; y < rows; y++) {
+        Sky.shade(U, 1, y + 0.5, px);
+        var o = (y * cols + x) * 4;
+        img.data[o] = px[0] * 255; img.data[o + 1] = px[1] * 255; img.data[o + 2] = px[2] * 255; img.data[o + 3] = 255;
+      }
+    }
+    small.width = cols; small.height = rows; small.getContext('2d').putImageData(img, 0, 0);
+    var ctx = c.getContext('2d');
+    ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(small, 0, 0, W, H);
+    var ev = Sky.dayEvents(state.latitude, state.dayOfYear);
+    ctx.fillStyle = 'rgba(255,255,255,.55)';
+    [ev.sun.up, ev.sun.down].forEach(function (h) { if (h !== null) ctx.fillRect(Math.round(h / 24 * W), 0, Math.max(1, Math.round(dpr)), H); });
+  }
+
+  /* ---------- time ---------- */
+  function rebuildPace() {
+    var ev = Sky.dayEvents(state.latitude, state.dayOfYear), from = 0, to = 24;
+    if (state.loop === 'dawn' && ev.sun.up !== null) { from = ev.sun.up - 1.9; to = ev.sun.up + 1.4; }
+    if (state.loop === 'dusk' && ev.sun.down !== null) { from = ev.sun.down - 1.4; to = ev.sun.down + 1.9; }
+    pace = Sky.pacing({ latitude: state.latitude, dayOfYear: state.dayOfYear, from: from, to: to, linger: state.linger ? 1 : 0 });
+    u = pace.uAt(pace.loops ? state.hour : Math.min(Math.max(state.hour, from), to));
+    var up = ev.sun.up, down = ev.sun.down, text;
+    if (up === null || down === null) text = ev.noon > 0 ? 'The sun does not set on this day.' : 'The sun does not rise on this day.';
+    else { var len = down - up; text = 'Sunrise ' + clock(up) + ', sunset ' + clock(down) + ': ' + Math.floor(len) + ' h ' + two(Math.round((len % 1) * 60) % 60) + ' min of day.'; }
+    $('daylight').textContent = text + ' At noon the sun stands ' + Math.round(ev.noon) + '° ' + (ev.noon >= 0 ? 'up' : 'below the horizon') + '.';
+  }
+  var prev = 0, fpsFrames = 0, fpsSince = 0;
+  function tick(now) {
+    var dt = Math.min(0.1, Math.max(0, (now - prev) / 1000)); prev = now;
+    if (state.playing) {
+      u += dt / state.seconds;
+      if (u >= 1) u = pace.loops ? u - Math.floor(u) : 0;
+      state.hour = ((pace.hourAt(u) % 24) + 24) % 24;
+      dirty = true; frameCount++;
+    }
+    if (stripDirty) { stripDirty = false; drawStrip(); }
+    if (dirty) { dirty = false; draw(); fpsFrames++; }
+    if (now - fpsSince > 1000) {
+      var kind = renderer.kind === 'webgl' ? 'drawn on the graphics card' : 'drawn without a graphics card, at reduced detail';
+      $('meter').textContent = (state.playing ? Math.round(fpsFrames * 1000 / (now - fpsSince)) + ' frames a second, ' : '') + kind;
+      fpsFrames = 0; fpsSince = now;
+    }
+    window.requestAnimationFrame(tick);
+  }
+  function setPlaying(on) { state.playing = on; $('play').textContent = on ? 'Pause' : 'Play'; dirty = true; }
+
+  /* ---------- controls ---------- */
+  var MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  function dateText(doy) { var d = new Date(Date.UTC(2025, 0, doy)); return d.getUTCDate() + ' ' + MONTHS[d.getUTCMonth()]; }
+  var SLIDERS = [
+    ['lat', function () { return state.latitude; }, function (v) { state.latitude = v; rebuildPace(); }, function (v) { return Math.abs(v) + '° ' + (v >= 0 ? 'N' : 'S'); }],
+    ['doy', function () { return state.dayOfYear; }, function (v) { state.dayOfYear = v; rebuildPace(); }, dateText],
+    ['top', function () { return state.view.top; }, function (v) { state.view.top = v; }, function (v) { return 'to ' + v + '°'; }],
+    ['horizon', function () { return state.view.horizon; }, function (v) { state.view.horizon = v; }, function (v) { return Math.round(v * 100) + '%'; }],
+    ['curve', function () { return state.view.curve; }, function (v) { state.view.curve = v; }, function (v) { return v.toFixed(2); }]
+  ];
+  ['exposure', 'saturation', 'teal', 'glow', 'duskContrast', 'dayContrast', 'nightKey', 'grain'].forEach(function (key) {
+    SLIDERS.push([key, function () { return state.look[key]; }, function (v) { state.look[key] = v; state.lookName = ''; },
+      function (v) { return key === 'exposure' ? (v > 0 ? '+' : '') + v.toFixed(2) : key === 'nightKey' || key === 'grain' ? v.toFixed(3) : v.toFixed(2); }]);
+  });
+  function refresh() {
+    SLIDERS.forEach(function (s) { $(s[0]).value = s[1](); $(s[0] + '-v').textContent = s[3](+s[1]()); });
+    $('mesopic').checked = state.look.mesopic > 0.5; $('dither').checked = state.look.dither > 0.5;
+    $('size').value = state.size; $('mode').value = state.view.mode; $('facing').value = state.facing;
+    $('loop').value = state.loop; $('speed').value = String(state.seconds); $('linger').checked = state.linger;
+    var dome = state.view.mode === 'dome';
+    ['facing-row', 'top-row', 'horizon-row'].forEach(function (id) { $(id).style.display = dome ? 'none' : ''; });
+    Array.prototype.forEach.call(document.querySelectorAll('#looks .chip'), function (b) { b.setAttribute('aria-pressed', String(b.getAttribute('data-look') === state.lookName)); });
+    Array.prototype.forEach.call(document.querySelectorAll('#seasons .chip'), function (b) { b.setAttribute('aria-pressed', String(+b.getAttribute('data-doy') === state.dayOfYear)); });
+    $('play').textContent = state.playing ? 'Pause' : 'Play';
+    dirty = true; stripDirty = true;
+  }
+  SLIDERS.forEach(function (s) { $(s[0]).addEventListener('input', function () { s[2](+this.value); refresh(); }); });
+  $('mesopic').addEventListener('change', function () { state.look.mesopic = this.checked ? 1 : 0; state.lookName = ''; refresh(); });
+  $('dither').addEventListener('change', function () { state.look.dither = this.checked ? 1 : 0; state.lookName = ''; refresh(); });
+  Ex.SIZES.forEach(function (s) { var o = document.createElement('option'); o.value = s.id; o.textContent = s.name + ', ' + s.width + ' × ' + s.height; $('size').appendChild(o); });
+  $('size').addEventListener('change', function () { state.size = this.value; layout(); });
+  $('mode').addEventListener('change', function () { state.view.mode = this.value; refresh(); });
+  $('facing').addEventListener('change', function () { state.facing = this.value; state.view.heading = FACING[this.value][0]; state.view.compass = FACING[this.value][1]; refresh(); });
+  $('looks').addEventListener('click', function (e) {
+    var name = e.target.getAttribute && e.target.getAttribute('data-look'); if (!name) return;
+    state.look = Sky.merge(Sky.LOOK, Sky.LOOKS[name]); state.lookName = name; refresh();
+  });
+  $('seasons').addEventListener('click', function (e) {
+    var doy = e.target.getAttribute && e.target.getAttribute('data-doy'); if (!doy) return;
+    state.dayOfYear = +doy; rebuildPace(); refresh();
+  });
+  $('hour').addEventListener('input', function () { state.hour = Math.min(23.999, +this.value); u = pace.uAt(state.hour); dirty = true; });
+  $('play').addEventListener('click', function () { setPlaying(!state.playing); });
+  $('loop').addEventListener('change', function () { state.loop = this.value; rebuildPace(); });
+  $('speed').addEventListener('change', function () { state.seconds = +this.value; });
+  $('linger').addEventListener('change', function () { state.linger = this.checked; rebuildPace(); });
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape' && clean) { setClean(false); return; }
+    if (e.key === ' ' && !/^(INPUT|SELECT|BUTTON|TEXTAREA)$/.test(e.target.tagName)) { e.preventDefault(); setPlaying(!state.playing); }
+  });
+
+  /* fill the screen: the sky alone, at the size of this screen */
+  function setClean(on) {
+    clean = on; app.classList.toggle('clean', on);
+    if (on) { try { var p = document.documentElement.requestFullscreen && document.documentElement.requestFullscreen(); if (p && p.catch) p.catch(function () {}); } catch (e) { /* the page still fills its frame */ } }
+    else if (document.fullscreenElement && document.exitFullscreen) { try { document.exitFullscreen(); } catch (e) { /* nothing to leave */ } }
+    layout();
+  }
+  $('clean').addEventListener('click', function (e) { e.stopPropagation(); setClean(true); });
+  wrap.addEventListener('click', function () { if (clean) setClean(false); });
+  document.addEventListener('fullscreenchange', function () { window.setTimeout(layout, 50); });
+
+  /* ---------- saving ---------- */
+  var busy = false, inArtifact = !!(window.claude && typeof window.claude.use === 'function'), saver = inArtifact ? window.claude.use('downloads') : null;
+  function status(text) { $('status').textContent = text; }
+  async function save(blob, filename) {
+    if (!inArtifact) {
+      var a = document.createElement('a'), url = URL.createObjectURL(blob);
+      a.href = url; a.download = filename; document.body.appendChild(a); a.click(); a.remove();
+      window.setTimeout(function () { URL.revokeObjectURL(url); }, 20000);
+      return 'Saved ' + filename + '.';
+    }
+    var downloads = await saver;
+    if (!downloads) return 'This view cannot save files. Open the page in a browser on a computer, or use the command line tool in the project folder.';
+    try { await downloads.save({ filename: filename, data: blob }); return 'Saved ' + filename + '.'; }
+    catch (err) {
+      var code = err && err.code;
+      if (code === 'declined') return 'Not saved.';
+      if (code === 'rate_limited') return 'Another save is still open. Finish it, then press the button again.';
+      if (code === 'too_large') return 'The file is too large to save from this view. Choose a shorter video or a smaller size.';
+      return 'This view cannot save the file. Open the page in a browser on a computer, or use the command line tool in the project folder.';
+    }
+  }
+  function fileName(ext, extra) { var s = sizeNow(); return 'tba-sky_' + s.width + 'x' + s.height + '_' + extra + '.' + ext; }
+  function lock(on) { busy = on; $('save-png').disabled = on; $('save-mp4').disabled = on; }
+  $('save-png').addEventListener('click', async function () {
+    if (busy) return; lock(true); status('Making the still.');
+    try {
+      var size = sizeNow(), blob = await Ex.still({ scene: scene(), width: size.width, height: size.height });
+      status(await save(blob, fileName('png', clock(state.hour).replace(':', ''))));
+    } catch (err) { status('The still could not be made: ' + (err && err.message ? err.message : err)); }
+    lock(false); dirty = true;
+  });
+  $('save-mp4').addEventListener('click', async function () {
+    if (busy) return;
+    if (!Ex.canRecord()) { status('This browser cannot encode video. Use Chrome, Edge or Safari, or the command line tool in the project folder.'); return; }
+    lock(true); var wasPlaying = state.playing; setPlaying(false);
+    try {
+      var size = sizeNow(), seconds = +$('len').value, fps = +$('fps').value, whole = pace.loops;
+      var result = await Ex.video({ scene: scene(), width: size.width, height: size.height, seconds: seconds, fps: fps,
+        from: whole ? state.hour : pace.from, to: whole ? state.hour + 24 : pace.to, linger: state.linger ? 1 : 0,
+        onProgress: function (done, total) { if (done % 5 === 0 || done === total) status('Making the video: frame ' + done + ' of ' + total + '.'); } });
+      status('The video is ready (' + (result.blob.size / 1048576).toFixed(1) + ' MB).');
+      status(await save(result.blob, fileName('mp4', state.loop + '_' + seconds + 's')));
+    } catch (err) { status('The video could not be made: ' + (err && err.message ? err.message : err)); }
+    lock(false); setPlaying(wasPlaying);
+  });
+  function copy(text, what) {
+    $('out').value = text;
+    var done = function () { status(what + ' copied.'); }, failed = function () { status('Copying was refused here. The text is in the box above: select it and copy.'); };
+    try { navigator.clipboard.writeText(text).then(done, failed); } catch (e) { failed(); }
+  }
+  function prepared() { var sun = Sky.sunPosition(state); return { sky: Sky.prepare(sun.elevation, state.look), sun: sun }; }
+  $('copy-css').addEventListener('click', function () { var p = prepared(); copy('background: ' + Sky.css(p.sky, state.view, 16, p.sun.azimuth) + ';', 'The CSS gradient for ' + clock(state.hour)); });
+  $('copy-stops').addEventListener('click', function () {
+    var p = prepared(), list = Sky.stops(p.sky, state.view, 16, p.sun.azimuth).map(function (s) { return { offset: Math.round(s.offset * 1000) / 1000, color: s.hex }; });
+    copy(JSON.stringify(list), 'The 16 gradient stops for ' + clock(state.hour));
+  });
+  $('copy-scene').addEventListener('click', function () { copy(JSON.stringify(sceneBrief()), 'The settings'); });
+
+  /* ---------- start ---------- */
+  rebuildPace(); refresh(); layout();
+  if (window.ResizeObserver) new ResizeObserver(layout).observe(wrap); else window.addEventListener('resize', layout);
+  window.requestAnimationFrame(function (now) { prev = now; fpsSince = now; tick(now); });
+  window.TBASkyDemo = { state: state, renderer: renderer, scene: scene, refresh: refresh, layout: layout };
+})();
+</script>
+</body>
+</html>

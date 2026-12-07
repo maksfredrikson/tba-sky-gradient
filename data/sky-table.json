@@ -1,0 +1,23 @@
+{
+  "version": 2,
+  "built": "2026-12-07",
+  "nSun": 57,
+  "nAz": 9,
+  "nEl": 16,
+  "azStepDeg": 22.5,
+  "elevation": "90 * (i / 15)^2 degrees",
+  "mieG": 0.8,
+  "mieCap": 0.22204778625992183,
+  "peakDeg": 30,
+  "layout": "Float32 little-endian: sunEl[nSun], lref[nSun], smooth[nSun*nAz*nEl*3], mie[nSun*nEl*3], sun[nSun*3]",
+  "atmosphere": {
+    "haze": 5,
+    "mieAlpha": 1,
+    "ozoneDU": 300,
+    "groundAlbedo": 0.15,
+    "observerAltM": 100,
+    "topKm": 100,
+    "quick": false
+  },
+  "bytes": 110580
+}
