@@ -26,6 +26,19 @@ SkyView _view(Map<String, dynamic>? v) {
   );
 }
 
+SkyScene _scene(Map<String, dynamic> sc) {
+  return SkyScene(
+    hour: _d(sc['hour']),
+    latitude: sc['latitude'] == null ? 40.0 : _d(sc['latitude']),
+    dayOfYear: sc['dayOfYear'] == null ? 80 : (sc['dayOfYear'] as num).toInt(),
+    look: _look(sc['look']),
+    view: _view(sc['view'] as Map<String, dynamic>?),
+    time: sc['time'] == null ? 0.0 : _d(sc['time']),
+    timeLoop: sc['timeLoop'] == null ? 0.0 : _d(sc['timeLoop']),
+    trail: sc['trail'] == null ? 0.0 : _d(sc['trail']),
+  );
+}
+
 Matcher _near(double expected, [double slack = 2e-5]) => closeTo(expected, slack + expected.abs() * slack);
 
 void main() {
@@ -38,13 +51,7 @@ void main() {
     final Map<String, dynamic> c = raw as Map<String, dynamic>;
     final Map<String, dynamic> sc = c['scene'] as Map<String, dynamic>;
     test('the same numbers as the JavaScript for ${jsonEncode(sc)}', () {
-      final SkyScene scene = SkyScene(
-        hour: _d(sc['hour']),
-        latitude: sc['latitude'] == null ? 40.0 : _d(sc['latitude']),
-        dayOfYear: sc['dayOfYear'] == null ? 80 : (sc['dayOfYear'] as num).toInt(),
-        look: _look(sc['look']),
-        view: _view(sc['view'] as Map<String, dynamic>?),
-      );
+      final SkyScene scene = _scene(sc);
       final double w = _d(c['width']), h = _d(c['height']);
 
       final SunPosition sun = SkyModel.sunPosition(hour: scene.hour, latitude: scene.latitude, dayOfYear: scene.dayOfYear);
@@ -88,6 +95,27 @@ void main() {
           expect(((got[i].color.r * 255).round() - ((rgb >> 16) & 255)).abs(), lessThanOrEqualTo(1), reason: 'stop $i red');
           expect(((got[i].color.g * 255).round() - ((rgb >> 8) & 255)).abs(), lessThanOrEqualTo(1), reason: 'stop $i green');
           expect(((got[i].color.b * 255).round() - (rgb & 255)).abs(), lessThanOrEqualTo(1), reason: 'stop $i blue');
+        }
+      }
+    });
+  }
+
+  // The stars: how many dots a frame has, and where, how large, what colour and how strong a sample of them is.
+  // x, y and sigma are in logical pixels; the frame's device pixel ratio is part of the case.
+  for (final dynamic raw in vectors['stars'] as List<dynamic>) {
+    final Map<String, dynamic> c = raw as Map<String, dynamic>;
+    final Map<String, dynamic> sc = c['scene'] as Map<String, dynamic>;
+    test('the same stars as the JavaScript for ${jsonEncode(sc)} at ${c['width']} x ${c['height']}', () {
+      final SkyStars? stars = model.starsOf(_scene(sc), _d(c['width']), _d(c['height']), pixelRatio: _d(c['pixelRatio']));
+      expect(stars?.count ?? 0, (c['count'] as num).toInt(), reason: 'how many dots');
+      if (stars == null) return;
+      expect(stars.live, c['live'] as bool, reason: 'whether the shimmer can be seen');
+      for (final dynamic entry in c['dots'] as List<dynamic>) {
+        final Map<String, dynamic> dot = entry as Map<String, dynamic>;
+        final int at = (dot['dot'] as num).toInt();
+        final List<dynamic> want = dot['numbers'] as List<dynamic>;
+        for (int k = 0; k < 7; k++) {
+          expect(stars.data[at * 7 + k], _near(_d(want[k]), 1e-4), reason: 'dot $at, number $k (x, y, sigma, r, g, b, alpha)');
         }
       }
     });

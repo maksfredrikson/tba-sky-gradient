@@ -4,13 +4,16 @@
 // against numbers the JavaScript wrote into test/sky_vectors.json.
 //
 // One call:   model.frame(const SkyScene(hour: 18.3), width, height)   -> everything a pixel needs
+//             model.starsOf(const SkyScene(hour: 23), width, height)   -> the night's stars, as soft dots to draw over it
 // Or in steps:
 //   1. SkyModel.sunPosition(hour: ...)  or  SkyModel.sunAt(date, latitude, longitude)   -> where the sun is
 //   2. model.prepare(sunElevation, look)                                                -> the sky at that moment
 //   3. model.uniforms(moment, view, width, height)  then  model.shade(u, x, y, out)     -> a pixel, as the shader computes it
 //      or  model.stops(moment, view)                                                    -> a plain gradient
+//   4. model.stars(u, moment, view, sun)                                                -> the stars for that frame
 //
-// Not ported from the JavaScript (the app does not need them to draw): dayEvents, phase, pacing, the CPU picture.
+// Not ported from the JavaScript (the app does not need them to draw): dayEvents, phase, pacing, the CPU picture,
+// and pixelScale (a small preview of a larger frame; here pixelRatio says how fine the screen is instead).
 
 import 'dart:math' as math;
 import 'dart:typed_data';
@@ -80,6 +83,9 @@ class SkyLook {
     this.mesopic = 1.0,
     this.grain = 0.0,
     this.dither = 1.0,
+    this.stars = 0.7,
+    this.twinkle = 0.6,
+    this.starSize = 1.0,
   });
 
   /// The colour the physics gives.
@@ -103,6 +109,9 @@ class SkyLook {
   final double mesopic; // in dim light the eye loses colour and shifts to blue: 1 = on, 0 = camera-like
   final double grain; // film grain, 0..0.1 of full scale (shader only)
   final double dither; // 1 = break up banding with noise of one 8-bit step (shader only)
+  final double stars; // how deep the night's stars go: 0 = none, 1 = everything the eye could see on a dark night
+  final double twinkle; // how much they shimmer: 0 = still, 1 = as on an ordinary clear night
+  final double starSize; // radius (sigma) of a faint star, in device pixels; bright ones grow to twice that
 
   SkyLook copyWith({
     double? exposure,
@@ -120,6 +129,9 @@ class SkyLook {
     double? mesopic,
     double? grain,
     double? dither,
+    double? stars,
+    double? twinkle,
+    double? starSize,
   }) {
     return SkyLook(
       exposure: exposure ?? this.exposure,
@@ -137,6 +149,9 @@ class SkyLook {
       mesopic: mesopic ?? this.mesopic,
       grain: grain ?? this.grain,
       dither: dither ?? this.dither,
+      stars: stars ?? this.stars,
+      twinkle: twinkle ?? this.twinkle,
+      starSize: starSize ?? this.starSize,
     );
   }
 
@@ -157,11 +172,14 @@ class SkyLook {
         other.teal == teal &&
         other.mesopic == mesopic &&
         other.grain == grain &&
-        other.dither == dither;
+        other.dither == dither &&
+        other.stars == stars &&
+        other.twinkle == twinkle &&
+        other.starSize == starSize;
   }
 
   @override
-  int get hashCode => Object.hash(exposure, dayKey, duskKey, nightKey, dayContrast, duskContrast, nightOnset, glow, saturation, teal, mesopic, grain, dither);
+  int get hashCode => Object.hash(exposure, dayKey, duskKey, nightKey, dayContrast, duskContrast, nightOnset, glow, saturation, teal, mesopic, grain, dither, stars, twinkle, starSize);
 }
 
 enum SkyViewMode {
@@ -280,6 +298,9 @@ class SkyScene {
     this.dayOfYear = 80,
     this.look = SkyLook.tba,
     this.view = const SkyView(),
+    this.time = 0.0,
+    this.timeLoop = 0.0,
+    this.trail = 0.0,
   });
 
   final double hour; // local solar time: 12 = the sun at its highest
@@ -287,16 +308,25 @@ class SkyScene {
   final int dayOfYear; // 80 = March equinox, 172 = June solstice, 355 = December solstice
   final SkyLook look;
   final SkyView view;
+
+  // for the stars only
+  final double time; // seconds: what their shimmer runs on. Leave at 0 for a still.
+  final double timeLoop; // seconds after which [time] starts again: the shimmer then repeats without a seam (0 = it need not)
+  final double trail; // hours of sky that pass during one frame: a fast run draws each star as a streak that long
 }
 
 @immutable
 class SunPosition {
-  const SunPosition({required this.elevation, required this.azimuth, required this.rising, this.solarHour});
+  const SunPosition({required this.elevation, required this.azimuth, required this.rising, this.solarHour, this.latitude, this.sidereal});
 
   final double elevation; // degrees above the horizon
   final double azimuth; // degrees clockwise from north
   final bool rising; // before solar noon
   final double? solarHour; // set by sunAt
+
+  // For the stars: where this is, and how far the star field has turned there (radians). sunPosition and sunAt set both.
+  final double? latitude;
+  final double? sidereal;
 }
 
 /// The sky at one moment: log colours for 9 columns round the horizon x 16 heights, and the glow column.
@@ -313,6 +343,7 @@ class SkyMoment {
     required this.twilightShare,
     required this.sunColor,
     required this.cdPerUnit,
+    required this.nightCd,
     required this.dimTint,
   });
 
@@ -325,6 +356,7 @@ class SkyMoment {
   final double twilightShare; // 1 by day, 0 deep in the night
   final List<double> sunColor; // direct sunlight after the atmosphere, relative to the sun in space (for clouds, later)
   final double cdPerUnit; // cd/m2 that one exposed unit stands for
+  final double nightCd; // cd/m2 of the night's own light (what the stars are set against)
   final List<double> dimTint; // the colour dim light is drawn in, at luminance 1
 
   SkyMoment _withLook(SkyLook other) {
@@ -338,6 +370,7 @@ class SkyMoment {
       twilightShare: twilightShare,
       sunColor: sunColor,
       cdPerUnit: cdPerUnit,
+      nightCd: nightCd,
       dimTint: dimTint,
     );
   }
@@ -479,7 +512,8 @@ _Solar _solar(double dayOfYear, double hour) {
   );
 }
 
-SunPosition _fromHourAngle(double hourAngle, double decl, double latitude, bool rising, double? solarHour) {
+// day: the day of the year, with the time of day as its fraction (noon = a whole number)
+SunPosition _fromHourAngle(double hourAngle, double decl, double latitude, bool rising, double? solarHour, double day) {
   final double lat = latitude * _deg;
   final double sinEl = math.sin(lat) * math.sin(decl) + math.cos(lat) * math.cos(decl) * math.cos(hourAngle);
   final double el = math.asin(_clamp(sinEl, -1.0, 1.0));
@@ -487,7 +521,14 @@ SunPosition _fromHourAngle(double hourAngle, double decl, double latitude, bool 
     -math.sin(hourAngle) * math.cos(decl),
     (math.sin(decl) - sinEl * math.sin(lat)) / math.max(1e-6, math.cos(lat)),
   );
-  return SunPosition(elevation: el / _deg, azimuth: (az / _deg + 360) % 360, rising: rising, solarHour: solarHour);
+  return SunPosition(
+    elevation: el / _deg,
+    azimuth: (az / _deg + 360) % 360,
+    rising: rising,
+    solarHour: solarHour,
+    latitude: latitude,
+    sidereal: _sunRightAscension(day) + hourAngle,
+  );
 }
 
 // Monotone cubic through the points (Fritsch and Carlson).
@@ -571,6 +612,223 @@ List<List<double>> _gradeMatrix(double sat, double teal) {
   return m;
 }
 
+// ---------- the stars ----------
+// A layer of soft dots over the sky. The field is generated, not a catalogue: it has as many stars of each brightness
+// as the real sky (one of magnitude -1.5, fifteen brighter than 1, nine thousand down to 6.5) and their range of
+// colours, scattered evenly over the whole sphere. They are not the real constellations.
+//
+// What is real is how they behave. They turn about the celestial pole with the hour, for the latitude. They dim and
+// redden towards the horizon by the table's own air. They come out at dusk brightest first, because their light is
+// exposed like the sky's and is set against the sky that is drawn behind them. They shimmer, more so low down.
+
+const List<double> _starRank = <double>[0, 0.602, 1.176, 1.681, 2.233, 2.71, 3.205, 3.681, 3.954]; // log10 of how many stars are brighter than ...
+const List<double> _starMag = <double>[-1.46, 0, 1, 2, 3, 4, 5, 6, 6.5]; // ... this magnitude, over the whole sky
+const List<double> _starBv = <double>[-0.3, -0.15, 0, 0.15, 0.3, 0.45, 0.6, 0.82, 1.15, 1.4, 1.65, 1.9]; // colour index, blue-white to red ...
+const List<double> _starRgb = <double>[
+  0.361, 0.527, 1, 0.462, 0.61, 1, 0.604, 0.708, 1, 0.767, 0.815, 1, 0.87, 0.87, 1, 1, 0.948, 0.982, //
+  1, 0.89, 0.85, 1, 0.776, 0.617, 1, 0.69, 0.46, 1, 0.638, 0.367, 1, 0.553, 0.25, 1, 0.456, 0.147,
+]; // ... and its colour (linear)
+const int _nStars = 9000;
+const int _starSeed = 20261215;
+const double _starX = 0.04; // exposed value of a star that only just shows against the night sky
+const double _starEase = 0.7; // how fast stars go out as the sky brightens: 1 = as a camera loses them, about 0.55 = as the eye does
+const double _starScale = 1528.0; // device pixels per radian of sky in the frame the stars are tuned on: a 1170 x 2532 window, horizon to zenith
+const double _starClose = 1.5; // a frame that shows less sky than that one brightens its stars by this much at most
+const double _starCut = 0.002; // a dot with less alpha than this (half an 8-bit step) is left out
+const double _starSmallest = 0.6; // sigma in device pixels: a smaller dot would flicker as it crosses the pixel grid
+const double _starColour = 0.55; // how much of a star's own colour the dot keeps (the eye sees little of it)
+const double _starShimmer = 0.9; // the most a star's brightness swings, as a power of e
+final double _starSteep = 12.92 * math.exp(_starShimmer); // no dot's alpha is more than this times its exposed light
+const int _starDots = 32; // most dots along one star's trail
+const double _starLive = 0.012; // with no dot stronger than this (three 8-bit steps), no star's shimmer changes a pixel that could be seen
+const List<double> _starHz = <double>[0.7, 1.9, 4.3]; // the three waves of a star's shimmer: cycles a second ...
+const List<double> _starWave = <double>[1.0, 0.6, 0.4]; // ... and their weight
+
+/// How far out a star's dot reaches, in sigmas: there it has faded to nothing.
+const double kSkyStarEdge = 3.5;
+final double _starFloor = math.exp(-0.5 * kSkyStarEdge * kSkyStarEdge);
+
+/// A dot's profile: 1 in the middle, 0 from [kSkyStarEdge] sigmas outwards. [d2] is the squared distance in sigmas.
+double skyStarDot(double d2) {
+  final double g = (math.exp(-0.5 * d2) - _starFloor) / (1 - _starFloor);
+  return g > 0 ? g : 0.0;
+}
+
+/// The night's stars for one frame, as soft dots to draw over the sky.
+@immutable
+class SkyStars {
+  const SkyStars._(this.count, this.data, this.live);
+
+  final int count;
+
+  /// Whether the shimmer can be seen in this frame: the look has some, and at least one dot is strong enough to
+  /// show it. A frame that is not live looks the same a moment later, so nothing needs to redraw it for the stars.
+  final bool live;
+
+  /// Seven numbers a dot: x, y and sigma (in the units of the width and height the frame was made for), then
+  /// r, g, b (display sRGB 0..1) and alpha. A dot is drawn with ordinary alpha: alpha * skyStarDot(squared distance
+  /// in sigmas). The alpha is worked out against the sky under the star.
+  final Float32List data;
+}
+
+class _StarField {
+  _StarField._(this.pos, this.mag, this.flux, this.tint, this.twinkle);
+
+  final Float32List pos; // unit vectors: x towards the March equinox, z towards the north celestial pole
+  final Float32List mag; // brightest first
+  final Float32List flux;
+  final Float32List tint; // linear RGB at luminance 1
+  final Float32List twinkle; // three phases and a pace
+
+  static _StarField? _made;
+  static _StarField get it => _made ??= _StarField._make();
+
+  factory _StarField._make() {
+    const int n = _nStars;
+    final Float32List pos = Float32List(n * 3), mag = Float32List(n), flux = Float32List(n), tint = Float32List(n * 3), tw = Float32List(n * 4);
+    int seed = _starSeed;
+    // xorshift on 32 bits: the same numbers as the JavaScript, on every platform
+    double rnd() {
+      seed ^= (seed << 13) & 0xFFFFFFFF;
+      seed ^= seed >> 17;
+      seed ^= (seed << 5) & 0xFFFFFFFF;
+      return seed / 4294967296.0;
+    }
+
+    final List<double> rgb = <double>[0.0, 0.0, 0.0];
+    for (int i = 0; i < n; i++) {
+      // brightness by rank: the i-th brightest star of the real sky
+      final double lr = math.log(i + 0.5) / math.ln10;
+      int k = 0;
+      while (k < _starRank.length - 2 && _starRank[k + 1] <= lr) {
+        k++;
+      }
+      mag[i] = lr <= _starRank[0] ? _starMag[0] : _mix(_starMag[k], _starMag[k + 1], math.min(1.0, (lr - _starRank[k]) / (_starRank[k + 1] - _starRank[k])));
+      flux[i] = math.pow(10, -0.4 * mag[i]).toDouble();
+      // anywhere on the sphere (the order of the random numbers matters: it is the JavaScript's)
+      final double z = 2 * rnd() - 1;
+      final double phi = 2 * math.pi * rnd();
+      final double rxy = math.sqrt(1 - z * z);
+      pos[i * 3] = rxy * math.cos(phi);
+      pos[i * 3 + 1] = rxy * math.sin(phi);
+      pos[i * 3 + 2] = z;
+      // colour: most naked-eye stars are blue-white or orange, fewer in between
+      final double u = rnd();
+      final double g1 = rnd(), g2 = rnd(), g3 = rnd();
+      final double g = (g1 + g2 + g3 - 1.5) * 2;
+      final double bv = _clamp(u < 0.42 ? 0.02 + 0.16 * g : (u < 0.62 ? 0.45 + 0.16 * g : 1.08 + 0.25 * g), _starBv[0], _starBv[_starBv.length - 1]);
+      k = 0;
+      while (k < _starBv.length - 2 && _starBv[k + 1] <= bv) {
+        k++;
+      }
+      final double f = (bv - _starBv[k]) / (_starBv[k + 1] - _starBv[k]);
+      for (int c = 0; c < 3; c++) {
+        rgb[c] = _mix(_starRgb[k * 3 + c], _starRgb[k * 3 + 3 + c], f);
+      }
+      final double y = _luma[0] * rgb[0] + _luma[1] * rgb[1] + _luma[2] * rgb[2];
+      for (int c = 0; c < 3; c++) {
+        tint[i * 3 + c] = rgb[c] / y;
+      }
+      // shimmer: three phases and its own pace
+      tw[i * 4] = 2 * math.pi * rnd();
+      tw[i * 4 + 1] = 2 * math.pi * rnd();
+      tw[i * 4 + 2] = 2 * math.pi * rnd();
+      tw[i * 4 + 3] = 0.75 + 0.5 * rnd();
+    }
+    return _StarField._(pos, mag, flux, tint, tw);
+  }
+}
+
+// Kasten and Young: how much air a star at elevation e (degrees) is seen through, against straight up.
+double _airmass(double e) => 1 / (math.sin(e * _deg) + 0.50572 * math.pow(e + 6.07995, -1.6364));
+
+// The sun's right ascension, radians: with the hour it gives how far the star field has turned.
+// day: the day of the year; a fraction carries the time of day, so that a night that runs past midnight has no step in it.
+double _sunRightAscension(double day) {
+  final double g = (357.5 + 0.9856 * (day - 1)) * _deg;
+  final double lam = (280.46 + 0.98565 * (day - 1) + 1.915 * math.sin(g) + 0.02 * math.sin(2 * g)) * _deg;
+  return math.atan2(math.cos(23.44 * _deg) * math.sin(lam), math.cos(lam));
+}
+
+// Rows that turn a star's fixed direction into the frame's own axes at one moment.
+// dome: east, north, up. window: right, up, forward of a camera that looks along bearing, tilted up by pitch.
+List<double> _starTurn(double siderealAngle, double latitude, bool dome, double bearing, double pitch) {
+  final double sl = math.sin(siderealAngle), cl = math.cos(siderealAngle), sp = math.sin(latitude * _deg), cp = math.cos(latitude * _deg);
+  final List<double> e = <double>[-sl, cl, 0.0], n = <double>[-sp * cl, -sp * sl, cp], z = <double>[cp * cl, cp * sl, sp];
+  if (dome) return <double>[...e, ...n, ...z];
+  final double sb = math.sin(bearing * _deg), cb = math.cos(bearing * _deg), st = math.sin(pitch * _deg), ct = math.cos(pitch * _deg);
+  final List<List<double>> rows = <List<double>>[
+    <double>[cb, -sb, 0.0],
+    <double>[-sb * st, -cb * st, ct],
+    <double>[sb * ct, cb * ct, st],
+  ];
+  final List<double> m = <double>[];
+  for (int r = 0; r < 3; r++) {
+    for (int j = 0; j < 3; j++) {
+      m.add(rows[r][0] * e[j] + rows[r][1] * n[j] + rows[r][2] * z[j]);
+    }
+  }
+  return m;
+}
+
+// Where a frame puts its stars.
+// dome: the disc's own map of the sky. window: the gradient is not a camera's picture (its rows are heights, spread
+// by the curve), so the stars get a camera of their own: it looks along the same bearing, sees the horizon at the
+// frame's horizon line and the top elevation at the top edge, and keeps star patterns and their paths in shape
+// (stereographic). How much air a star is seen through is read from the gradient's row it lands on.
+class _StarFrame {
+  _StarFrame(SkyView v, double w, double h)
+      : dome = v.mode == SkyViewMode.dome,
+        curve = v.curve,
+        top = v.top {
+    if (dome) {
+      r = v.radius * math.min(w, h);
+      rh = 1 - v.rim;
+      cx = v.cx * w;
+      cy = v.cy * h;
+      sn = math.sin(v.north * _deg);
+      cn = math.cos(v.north * _deg);
+      scale = r * rh / (math.pi / 2);
+    } else {
+      s = v.horizon * h / 2 / (2 * math.tan(v.top * _deg / 4));
+      cx = w / 2;
+      cy = v.horizon * h / 2;
+      hy = v.horizon * h;
+      scale = s;
+    }
+  }
+
+  final bool dome;
+  final double curve;
+  final double top;
+  double cx = 0.0, cy = 0.0, r = 0.0, rh = 1.0, sn = 0.0, cn = 1.0, hy = 1.0, s = 1.0;
+  double scale = 1.0; // units of the frame per radian of sky
+
+  // out = [x, y, elevation in degrees]; false when the star is out of sight
+  bool place(List<double> m, double x, double y, double z, List<double> out) {
+    final double a = m[0] * x + m[1] * y + m[2] * z, b = m[3] * x + m[4] * y + m[5] * z, c = m[6] * x + m[7] * y + m[8] * z;
+    if (dome) {
+      if (c <= 0) return false; // below the horizon
+      double flat = math.sqrt(a * a + b * b);
+      if (flat == 0) flat = 1e-9;
+      final double el = math.asin(math.min(1.0, c)) / _deg;
+      final double rho = r * rh * (1 - math.pow(el / 90, 1 / curve).toDouble());
+      out[0] = cx + rho * (a * cn - b * sn) / flat;
+      out[1] = cy - rho * (b * cn + a * sn) / flat;
+      out[2] = el;
+      return true;
+    }
+    if (c < -0.3) return false; // behind the viewer
+    final double k = s * 2 / (1 + c);
+    out[0] = cx + k * a;
+    out[1] = cy - k * b;
+    final double t = (hy - out[1]) / hy;
+    if (t <= 0) return false; // at or below the horizon line
+    out[2] = math.min(90.0, top * math.pow(t, curve).toDouble());
+    return true;
+  }
+}
+
 /// The baked table plus the arithmetic on top of it. Load it once and keep it.
 class SkyModel {
   SkyModel._(this._sunEl, this._lref, this._smooth, this._mie, this._sunColor);
@@ -612,7 +870,7 @@ class SkyModel {
 
   /// A design day: [hour] is local solar time (12 = the sun at its highest), no time zone, no daylight saving.
   static SunPosition sunPosition({required double hour, double latitude = 40.0, int dayOfYear = 80}) {
-    return _fromHourAngle((hour - 12) * 15 * _deg, _solar(dayOfYear.toDouble(), 12.0).decl, latitude, hour % 24 < 12, null);
+    return _fromHourAngle((hour - 12) * 15 * _deg, _solar(dayOfYear.toDouble(), 12.0).decl, latitude, hour % 24 < 12, null, dayOfYear.toDouble());
   }
 
   /// The real sun for a moment and a place ([longitude] east positive). Good to a few tenths of a degree.
@@ -622,7 +880,7 @@ class SkyModel {
     final double h = d.hour + d.minute / 60 + d.second / 3600;
     final _Solar s = _solar(doy.toDouble(), h);
     final double solarHour = ((h * 60 + s.eqMin + 4 * longitude) / 60) % 24;
-    return _fromHourAngle((solarHour - 12) * 15 * _deg, s.decl, latitude, solarHour < 12, solarHour);
+    return _fromHourAngle((solarHour - 12) * 15 * _deg, s.decl, latitude, solarHour < 12, solarHour, doy + (h - 12) / 24);
   }
 
   // ---------- the sky at one moment ----------
@@ -707,6 +965,7 @@ class SkyModel {
       twilightShare: ws / key,
       sunColor: sun,
       cdPerUnit: (lr + ln) / key,
+      nightCd: ln,
       dimTint: <double>[tint[0] / ty, tint[1] / ty, tint[2] / ty],
     );
   }
@@ -830,6 +1089,166 @@ class SkyModel {
       out[c] = _clamp(_toDisplay(v), 0.0, 1.0);
     }
     out[3] = alpha;
+  }
+
+  // ---------- the stars ----------
+
+  Float32List? _starAir;
+
+  // How much starlight is left at each stored height, against straight up: the table's direct sunlight says.
+  // Nothing at the horizon itself: a star fades out there, it is not cut off.
+  Float32List _extinction() {
+    final Float32List? made = _starAir;
+    if (made != null) return made;
+    final Float32List ext = Float32List(_nEl * 3);
+    const int top = _nSun - 1;
+    for (int i = 1; i < _nEl; i++) {
+      final _SunSlot s = _sunSlot(_elevOf(i));
+      for (int c = 0; c < 3; c++) {
+        final double v = s.between(_sunColor[s.before * 3 + c], _sunColor[s.k * 3 + c], _sunColor[(s.k + 1) * 3 + c], _sunColor[s.after * 3 + c]);
+        ext[i * 3 + c] = math.max(0.0, v) / _sunColor[top * 3 + c];
+      }
+    }
+    _starAir = ext;
+    return ext;
+  }
+
+  /// The night's stars for a frame: null when none would show (by day, or with [SkyLook.stars] at 0).
+  ///
+  /// [u], [moment] and [view] are the frame's own. [sun] must come from [sunPosition] or [sunAt]: it says how far
+  /// the stars have turned.
+  /// [time]: seconds, for the shimmer (0 for a still). [timeLoop]: seconds after which [time] starts again, so that
+  /// the shimmer repeats without a seam. [trail]: hours of sky that pass during one frame; a fast run then draws
+  /// each star as a streak that long.
+  /// [pixelRatio]: device pixels per unit of [u]'s width and height. A star's size is a matter of device pixels, and
+  /// so is how many stars a frame shows: pass MediaQuery's devicePixelRatio when the frame is in logical pixels.
+  SkyStars? stars(
+    SkyUniforms u,
+    SkyMoment moment,
+    SkyView view,
+    SunPosition sun, {
+    double time = 0.0,
+    double timeLoop = 0.0,
+    double trail = 0.0,
+    double pixelRatio = 1.0,
+  }) {
+    final SkyLook look = moment.look;
+    final double? latitude = sun.latitude, turned = sun.sidereal;
+    if (!(look.stars > 0) || latitude == null || turned == null) return null;
+    final double w = u.width, h = u.height;
+    final double px = 1 / pixelRatio; // one device pixel, in the frame's units
+    // Brightness: a star of magnitude `limit` overhead on a full night gets the exposed value _starX. Exposure does
+    // the rest: in twilight the same light is worth less, so the stars fade as the sky brightens.
+    // And the picture's scale: a frame that takes in more sky per pixel shows fewer stars, as a wider lens does (a
+    // star's light goes with the square of the scale). That keeps the field as fine in a small frame as on the phone.
+    final _StarFrame g = _StarFrame(view, w, h);
+    final double limit = _mix(2.5, 6.5, _clamp(look.stars, 0.0, 1.0)), zoom = g.scale * pixelRatio / _starScale;
+    final double gain = _starX *
+        math.pow(10, 0.4 * limit).toDouble() *
+        math.pow(moment.nightCd / SkyLook.measured.nightKey / moment.cdPerUnit, _starEase).toDouble() *
+        math.min(_starClose, zoom * zoom);
+    final double faintest = -2.5 * math.log(_starCut / (_starSteep * gain)) / math.ln10; // fainter than this cannot reach _starCut
+    if (faintest < _starMag[0]) return null; // not even the brightest would show: day
+    final _StarField field = _StarField.it;
+    final Float32List air = _extinction(), p = field.pos, tw = field.twinkle;
+    final double lst = turned, half = trail * 15 * _deg / 2;
+    final double bearing = view.compass ?? (sun.azimuth + view.heading), pitch = view.top / 2;
+    final List<double> m = _starTurn(lst, latitude, g.dome, bearing, pitch);
+    final List<double>? m0 = half > 0 ? _starTurn(lst - half, latitude, g.dome, bearing, pitch) : null;
+    final List<double>? m1 = half > 0 ? _starTurn(lst + half, latitude, g.dome, bearing, pitch) : null;
+    final double size = look.starSize * px, smallest = _starSmallest * px, pad = kSkyStarEdge * math.max(smallest, size * 2) + px;
+    final double shimmer = _clamp(look.twinkle, 0.0, 1.0);
+    final List<double> out = <double>[];
+    double peak = 0.0; // the strongest dot's alpha
+    final List<double> q = <double>[0.0, 0.0, 0.0], qa = <double>[0.0, 0.0, 0.0], qb = <double>[0.0, 0.0, 0.0];
+    final List<double> under = <double>[0.0, 0.0, 0.0, 1.0];
+    for (int i = 0; i < _nStars && field.mag[i] <= faintest; i++) {
+      final int i3 = i * 3;
+      if (!g.place(m, p[i3], p[i3 + 1], p[i3 + 2], q)) continue;
+      final double x = q[0], y = q[1], e = q[2];
+      if (x < -pad || x > w + pad || y < -pad || y > h + pad) continue;
+      // the air: dimmer and redder towards the horizon
+      final double xe = math.sqrt(e / 90) * (_nEl - 1);
+      final int i0 = math.min(_nEl - 2, xe.floor());
+      final double fe = xe - i0, fl = gain * field.flux[i];
+      double r = fl * field.tint[i3] * _mix(air[i0 * 3], air[i0 * 3 + 3], fe);
+      double gr = fl * field.tint[i3 + 1] * _mix(air[i0 * 3 + 1], air[i0 * 3 + 4], fe);
+      double b = fl * field.tint[i3 + 2] * _mix(air[i0 * 3 + 2], air[i0 * 3 + 5], fe);
+      double ys = _luma[0] * r + _luma[1] * gr + _luma[2] * b;
+      if (ys * _starSteep < _starCut) continue;
+      // a moving star: where it was at the start and at the end of the frame's time
+      double len = 0.0;
+      if (m0 != null && m1 != null && g.place(m0, p[i3], p[i3 + 1], p[i3 + 2], qa) && g.place(m1, p[i3], p[i3 + 1], p[i3 + 2], qb)) {
+        len = math.sqrt((x - qa[0]) * (x - qa[0]) + (y - qa[1]) * (y - qa[1])) + math.sqrt((qb[0] - x) * (qb[0] - x) + (qb[1] - y) * (qb[1] - y));
+      }
+      // size: bright stars are drawn larger, as they look; none smaller than the pixel grid can hold still
+      final double sg = math.max(smallest, size * (1 + 0.42 * _clamp(math.log(ys / 0.05) / math.ln10, 0.0, 2.2)));
+      // shimmer: three slow waves of its own, stronger through more air, calming down as the star starts to streak
+      if (shimmer > 0) {
+        final double streak = len / (2 * sg);
+        final double amp = shimmer * math.min(_starShimmer, 0.22 + 0.14 * (_airmass(e) - 1)) / (1 + streak * streak);
+        final int o4 = i * 4;
+        double wave = 0.0;
+        for (int j = 0; j < 3; j++) {
+          double hz = _starHz[j] * tw[o4 + 3];
+          if (timeLoop > 0) hz = math.max(1, (hz * timeLoop).round()) / timeLoop; // a whole number of waves in a loop
+          wave += _starWave[j] * math.sin(2 * math.pi * hz * time + tw[o4 + j]);
+        }
+        final double swing = math.exp(amp * wave / 2);
+        r *= swing;
+        gr *= swing;
+        b *= swing;
+        ys *= swing;
+      }
+      if (len > 0.5 * px) ys *= 2.5066 * sg / (len + 2.5066 * sg); // the same light, spread along its path
+      // How much the dot lifts the sky it is drawn on. Light adds before the tone curve; this is that sum, measured
+      // in the display values a dot is blended in.
+      shade(u, _clamp(x, 0.5 * px, w - 0.5 * px), _clamp(y, 0.5 * px, h - 0.5 * px), under);
+      final double l0 = _luma[0] * _toLinear(under[0]) + _luma[1] * _toLinear(under[1]) + _luma[2] * _toLinear(under[2]), d0 = _toDisplay(l0);
+      if (d0 >= 0.999) continue;
+      final double alpha = (_toDisplay(l0 + (1 - l0) * (1 - math.exp(-ys))) - d0) / (1 - d0) * under[3];
+      if (alpha < _starCut) continue;
+      final double mx = math.max(r, math.max(gr, b));
+      final double cr = _toDisplay(_mix(1.0, r / mx, _starColour)), cg = _toDisplay(_mix(1.0, gr / mx, _starColour)), cb = _toDisplay(_mix(1.0, b / mx, _starColour));
+      if (len <= 0.5 * px) {
+        if (alpha > peak) peak = alpha;
+        out
+          ..add(x)
+          ..add(y)
+          ..add(sg)
+          ..add(cr)
+          ..add(cg)
+          ..add(cb)
+          ..add(math.min(1.0, alpha));
+        continue;
+      }
+      // a trail: dots close enough to read as a line, through the three places the star was seen at
+      final int n = math.max(2, math.min(_starDots, (len / (1.5 * sg)).ceil() + 1));
+      final double gap = len / (n - 1), each = math.min(1.0, alpha * math.min(1.0, gap / (2.5066 * sg)));
+      if (each < _starCut) continue;
+      if (each > peak) peak = each;
+      for (int j = 0; j < n; j++) {
+        final double t = j / (n - 1), w0 = (1 - t) * (1 - 2 * t), w1 = 4 * t * (1 - t), w2 = t * (2 * t - 1);
+        out
+          ..add(w0 * qa[0] + w1 * x + w2 * qb[0])
+          ..add(w0 * qa[1] + w1 * y + w2 * qb[1])
+          ..add(sg)
+          ..add(cr)
+          ..add(cg)
+          ..add(cb)
+          ..add(each);
+      }
+    }
+    if (out.isEmpty) return null;
+    return SkyStars._(out.length ~/ 7, Float32List.fromList(out), shimmer > 0 && peak >= _starLive);
+  }
+
+  /// The stars of a scene in one call. See [stars] for [pixelRatio].
+  SkyStars? starsOf(SkyScene scene, double width, double height, {double pixelRatio = 1.0}) {
+    final SunPosition sun = sunPosition(hour: scene.hour, latitude: scene.latitude, dayOfYear: scene.dayOfYear);
+    final SkyMoment moment = prepare(sun.elevation, scene.look);
+    final SkyUniforms u = uniforms(moment, scene.view, width, height, sunAzimuth: sun.azimuth);
+    return stars(u, moment, scene.view, sun, time: scene.time, timeLoop: scene.timeLoop, trail: scene.trail, pixelRatio: pixelRatio);
   }
 
   // ---------- a plain gradient ----------

@@ -6,6 +6,7 @@
    dist/tba-sky.js      the library for the web: table + model + GPU drawing + exports, one file, no dependencies
    dist/index.html      the live demo (loads tba-sky.js from beside it)
    dist/tba-sky-demo.html   the same demo as ONE file, the library inside it: to send, attach or open anywhere
+   dist/background.html an example: the sky and its stars as the background of a page
    dist/render.html     the page tools/render.cjs drives to make stills and video
    flutter/...          the app's copies: the table, the shader, numbers to test the Dart port against */
 const fs = require('fs'), path = require('path');
@@ -22,6 +23,7 @@ const banner = '/* TBA Sky ' + Sky.version + ': the clear sky through a day and 
 const library = banner + ['sky-table.js', 'sky-core.js', 'sky-gl.js', 'sky-export.js'].map(f => read('src', f)).join('\n');
 write(at('dist', 'tba-sky.js'), library);
 write(at('dist', 'index.html'), read('src', 'demo.html'));
+write(at('dist', 'background.html'), read('src', 'background.html'));
 {
   /* One file: the script tag that loads the library is replaced by the library itself. */
   const tag = '<script src="tba-sky.js"></script>', page = read('src', 'demo.html');
@@ -88,7 +90,7 @@ const double kSkyMieG = ${meta.mieG};
 const double kSkyMieCap = ${meta.mieCap};
 `);
 
-/* Numbers the Dart port must reproduce: suns, prepared skies, pixels, gradient stops. */
+/* Numbers the Dart port must reproduce: suns, prepared skies, pixels, gradient stops, and the stars' dots. */
 {
   const r6 = v => Math.round(v * 1e6) / 1e6, cases = [];
   const scenes = [
@@ -108,6 +110,30 @@ const double kSkyMieCap = ${meta.mieCap};
       stops: scene.view && scene.view.mode === 'dome' ? null : Sky.stops(U.prepared, scene.view, 8, U.sunPosition.azimuth).map(s => s.hex)
     });
   }
-  write(at('flutter', 'test', 'sky_vectors.json'), JSON.stringify({ note: 'Made by tools/build.cjs from src/sky-core.js. The Dart port must give these numbers.', table: { nSun: meta.nSun, nAz: meta.nAz, nEl: meta.nEl }, cases }, null, 1));
+  /* The stars. The JavaScript works in the pixels of the picture; the Dart works in logical pixels and is told how
+     many device pixels each one holds. So a frame is worked out here at its device size, and what is written is
+     that result in logical pixels: x, y and sigma divided by the ratio. Not every dot is kept: the first eight (the
+     brightest stars in the frame) and every 37th after them. */
+  const stars = [];
+  const frames = [
+    { scene: { hour: 23, look: 'tba', view: { compass: 0 } }, width: 390, height: 844, pixelRatio: 3 },
+    { scene: { hour: 2, look: 'tba', time: 3.7, timeLoop: 8, view: { compass: 90 } }, width: 432, height: 936, pixelRatio: 2.5 },
+    { scene: { hour: 21, look: 'tba', trail: 0.05, view: { compass: 180, horizon: 0.8, top: 60 } }, width: 360, height: 640, pixelRatio: 2 },
+    { scene: { hour: 22, latitude: 60, dayOfYear: 20, look: 'measured', time: 11.2, view: { mode: 'dome' } }, width: 400, height: 400, pixelRatio: 2 },
+    { scene: { hour: 19.1, look: 'tba', view: { compass: 270 } }, width: 390, height: 844, pixelRatio: 3 },
+    { scene: { hour: 0.5, latitude: -33, dayOfYear: 355, look: 'tba', time: 1.3, trail: 0.01 }, width: 1080, height: 1350, pixelRatio: 1 },
+    { scene: { hour: 18.3, look: 'tba', view: { compass: 270 } }, width: 390, height: 844, pixelRatio: 3 },      // early dusk: a few dots, none strong enough to be seen shimmering
+    { scene: { hour: 12, look: 'tba' }, width: 390, height: 844, pixelRatio: 3 }
+  ];
+  for (const f of frames) {
+    const k = f.pixelRatio, S = Sky.frame(f.scene, f.width * k, f.height * k, 0).stars, dots = [];
+    for (let i = 0; S && i < S.count; i += i < 8 ? 1 : 37) {
+      const d = S.data.subarray(i * 7, i * 7 + 7);
+      dots.push({ dot: i, numbers: [d[0] / k, d[1] / k, d[2] / k, d[3], d[4], d[5], d[6]].map(r6) });
+    }
+    stars.push({ scene: f.scene, width: f.width, height: f.height, pixelRatio: k, count: S ? S.count : 0, live: !!(S && S.live), dots });
+  }
+  write(at('flutter', 'test', 'sky_vectors.json'), JSON.stringify({ note: 'Made by tools/build.cjs from src/sky-core.js. The Dart port must give these numbers.', table: { nSun: meta.nSun, nAz: meta.nAz, nEl: meta.nEl }, cases, stars }, null, 1));
+  console.log('  stars in the test frames: ' + stars.map(s => s.count).join(', '));
 }
 console.log('built.');

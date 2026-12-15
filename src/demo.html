@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>TBA Sky Gradient</title>
-<meta name="claude:search" content="A live model of the clear, cloudless sky across 24 hours, made for The Breathing App. Scrub the day or play it as a loop, change place, season, framing and colour look, see it at phone size, and save stills, video and gradient stops. A dark page with a tall sky frame, a strip showing the whole day, and a column of sliders. Also a sky gradient simulator, a day and night cycle, sunset and twilight colours.">
+<meta name="claude:search" content="A live model of the clear, cloudless sky across 24 hours, made for The Breathing App. Scrub the day or play it as a loop, change place, season, framing and colour look, see it at phone size, and save stills, video and gradient stops. At night the stars come out, turn slowly and shimmer. A dark page with a tall sky frame, a strip showing the whole day, and a column of sliders. Also a sky gradient simulator, a day and night cycle, sunset and twilight colours, a starry night background.">
 <link rel="icon" href="data:,">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -78,6 +78,7 @@ input[type="checkbox"] { accent-color: var(--accent); width: 15px; height: 15px;
 .chip:hover { border-color: var(--muted); }
 .chip[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
 .note { color: var(--muted); font-size: 12.5px; margin: 0; max-width: 62ch; }
+.note a { color: var(--text); text-decoration-color: var(--accent); text-underline-offset: 3px; }
 .check { display: flex; align-items: center; gap: 8px; }
 .out { width: 100%; min-height: 64px; resize: vertical; background: var(--ink); border: 1px solid var(--line); border-radius: 8px; padding: 8px; font: 11.5px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--muted); }
 .status { color: var(--text); font-size: 12.5px; min-height: 18px; margin: 0; }
@@ -143,6 +144,7 @@ input[type="range"]:not(.scrub)::-moz-range-thumb { width: 14px; height: 14px; b
           <option value="day">the whole day</option>
           <option value="dawn">dawn only</option>
           <option value="dusk">dusk only</option>
+          <option value="hold">this moment only</option>
         </select></label>
         <label for="speed">in <select id="speed">
           <option value="20">20 seconds</option>
@@ -207,6 +209,9 @@ input[type="range"]:not(.scrub)::-moz-range-thumb { width: 14px; height: 14px; b
       <div class="row"><label for="duskContrast">Dusk contrast</label><input id="duskContrast" type="range" min="0.3" max="1" step="0.01"><span class="val" id="duskContrast-v"></span></div>
       <div class="row"><label for="dayContrast">Day contrast</label><input id="dayContrast" type="range" min="0.5" max="1.1" step="0.01"><span class="val" id="dayContrast-v"></span></div>
       <div class="row"><label for="nightKey">Night level</label><input id="nightKey" type="range" min="0.004" max="0.06" step="0.001"><span class="val" id="nightKey-v"></span></div>
+      <div class="row"><label for="stars">Stars</label><input id="stars" type="range" min="0" max="1" step="0.01"><span class="val" id="stars-v"></span></div>
+      <div class="row"><label for="twinkle">Twinkle</label><input id="twinkle" type="range" min="0" max="1" step="0.01"><span class="val" id="twinkle-v"></span></div>
+      <div class="row"><label for="starSize">Star size</label><input id="starSize" type="range" min="0.5" max="2" step="0.05"><span class="val" id="starSize-v"></span></div>
       <div class="row"><label for="grain">Grain</label><input id="grain" type="range" min="0" max="0.06" step="0.002"><span class="val" id="grain-v"></span></div>
       <label class="check" for="mesopic"><input id="mesopic" type="checkbox"> Dim light loses colour and turns blue</label>
       <label class="check" for="dither"><input id="dither" type="checkbox"> Fine noise against banding</label>
@@ -229,7 +234,7 @@ input[type="range"]:not(.scrub)::-moz-range-thumb { width: 14px; height: 14px; b
         <option value="30" selected>30</option>
         <option value="60">60</option>
       </select></div>
-      <p class="note">Both are saved at the full size chosen under Frame. The video is the run chosen under the sky: the whole day loops without a seam. Video always carries a little grain, because a video encoder turns a dark smooth sky into bands without it.</p>
+      <p class="note">Both are saved at the full size chosen under Frame. The video is the run chosen under the sky: the whole day loops without a seam, and so does &ldquo;this moment only&rdquo;, where the clock stands still and the stars shimmer. Video always carries a little grain, because a video encoder turns a dark smooth sky into bands without it.</p>
       <div class="chips">
         <button class="chip" id="copy-css" type="button">Copy CSS gradient</button>
         <button class="chip" id="copy-stops" type="button">Copy gradient stops</button>
@@ -242,6 +247,8 @@ input[type="range"]:not(.scrub)::-moz-range-thumb { width: 14px; height: 14px; b
     <section>
       <h2>What this is</h2>
       <p class="note">The colours come from a physical model of clear air: sunlight scattered by air and haze and filtered by ozone, worked out once and stored as a small table. The look on top is art direction. Times are solar time: 12:00 is the sun at its highest.</p>
+      <p class="note">The stars are a generated field, not the real constellations. It has as many stars of each brightness as the real sky. They turn about the pole as the hours pass, dim and redden towards the horizon, and come out at dusk brightest first. In this small frame they are drawn finer than in a saved picture.</p>
+      <p class="note" id="as-background" hidden><a href="background.html">The sky as the background of a page</a>: the same night behind a heading, text and buttons.</p>
     </section>
   </aside>
 </div>
@@ -264,6 +271,7 @@ input[type="range"]:not(.scrub)::-moz-range-thumb { width: 14px; height: 14px; b
   var FACING = { W: [0, 270], E: [0, 90], S: [0, 180], N: [0, 0], sun: [0, null], side: [90, null], away: [180, null] };
   var canvas = $('sky'), frame = $('frame'), wrap = $('wrap'), app = $('app');
   var renderer = GL.create(canvas), dirty = true, stripDirty = true, clean = false, pace = null, u = 0, frameCount = 0;
+  var passed = 0, shimmering = false, lastDraw = 0, pixelScale = 1;      // for the stars: see draw()
   if (renderer.kind === 'cpu') renderer.scale = 0.2;
 
   function sizeNow() { var i; for (i = 0; i < Ex.SIZES.length; i++) if (Ex.SIZES[i].id === state.size) return Ex.SIZES[i]; return Ex.SIZES[0]; }
@@ -287,15 +295,21 @@ input[type="range"]:not(.scrub)::-moz-range-thumb { width: 14px; height: 14px; b
     frame.className = 'frame' + (/phone|store/.test(size.id) && !clean ? ' phone' : '');
     var dpr = Math.min(window.devicePixelRatio || 1, 2), W = Math.max(2, Math.round(cw * dpr)), H = Math.max(2, Math.round(ch * dpr));
     if (canvas.width !== W || canvas.height !== H) { canvas.width = W; canvas.height = H; }
+    /* a star's size is given in the pixels of the full frame; this view has fewer (or, filling the screen, its own) */
+    pixelScale = clean ? dpr / (window.devicePixelRatio || 1) : W / size.width;
     dirty = true; stripDirty = true;
   }
 
   /* ---------- drawing ---------- */
   function two(n) { return (n < 10 ? '0' : '') + n; }
   function clock(hour) { var m = Math.round(hour * 60) % 1440; return two(Math.floor(m / 60)) + ':' + two(m % 60); }
-  function draw() {
-    var U = Sky.frame(scene(), canvas.width, canvas.height, state.playing ? frameCount % 4096 : 0), sun = U.sunPosition;
+  function draw(now) {
+    /* the stars shimmer on the page's own clock, also while the day stands still; a played day gives them short streaks */
+    var s = scene();
+    s.time = reduce ? 0 : now / 1000; s.trail = state.playing ? passed : 0; s.pixelScale = pixelScale;
+    var U = Sky.frame(s, canvas.width, canvas.height, state.playing ? frameCount % 4096 : 0), sun = U.sunPosition;
     renderer.draw(U);
+    shimmering = !reduce && !!U.stars && U.stars.live; lastDraw = now;
     $('clock').textContent = clock(state.hour);
     $('phase').textContent = Sky.phase(sun.elevation, sun.rising);
     $('sun').textContent = 'sun ' + Math.abs(sun.elevation).toFixed(1) + '° ' + (sun.elevation >= 0 ? 'up' : 'below the horizon');
@@ -342,14 +356,17 @@ input[type="range"]:not(.scrub)::-moz-range-thumb { width: 14px; height: 14px; b
   var prev = 0, fpsFrames = 0, fpsSince = 0;
   function tick(now) {
     var dt = Math.min(0.1, Math.max(0, (now - prev) / 1000)); prev = now;
-    if (state.playing) {
+    if (state.playing && state.loop !== 'hold') {
+      var before = state.hour, again = false;
       u += dt / state.seconds;
-      if (u >= 1) u = pace.loops ? u - Math.floor(u) : 0;
+      if (u >= 1) { again = !pace.loops; u = pace.loops ? u - Math.floor(u) : 0; }
       state.hour = ((pace.hourAt(u) % 24) + 24) % 24;
+      if (!again) { passed = Math.abs(state.hour - before); if (passed > 12) passed = 24 - passed; }
       dirty = true; frameCount++;
-    }
+    } else passed = 0;
+    if (shimmering && now - lastDraw > 30) dirty = true;      // the stars alone: about thirty pictures a second is plenty
     if (stripDirty) { stripDirty = false; drawStrip(); }
-    if (dirty) { dirty = false; draw(); fpsFrames++; }
+    if (dirty) { dirty = false; draw(now); fpsFrames++; }
     if (now - fpsSince > 1000) {
       var kind = renderer.kind === 'webgl' ? 'drawn on the graphics card' : 'drawn without a graphics card, at reduced detail';
       $('meter').textContent = (state.playing ? Math.round(fpsFrames * 1000 / (now - fpsSince)) + ' frames a second, ' : '') + kind;
@@ -369,7 +386,7 @@ input[type="range"]:not(.scrub)::-moz-range-thumb { width: 14px; height: 14px; b
     ['horizon', function () { return state.view.horizon; }, function (v) { state.view.horizon = v; }, function (v) { return Math.round(v * 100) + '%'; }],
     ['curve', function () { return state.view.curve; }, function (v) { state.view.curve = v; }, function (v) { return v.toFixed(2); }]
   ];
-  ['exposure', 'saturation', 'teal', 'glow', 'duskContrast', 'dayContrast', 'nightKey', 'grain'].forEach(function (key) {
+  ['exposure', 'saturation', 'teal', 'glow', 'duskContrast', 'dayContrast', 'nightKey', 'stars', 'twinkle', 'starSize', 'grain'].forEach(function (key) {
     SLIDERS.push([key, function () { return state.look[key]; }, function (v) { state.look[key] = v; state.lookName = ''; },
       function (v) { return key === 'exposure' ? (v > 0 ? '+' : '') + v.toFixed(2) : key === 'nightKey' || key === 'grain' ? v.toFixed(3) : v.toFixed(2); }]);
   });
@@ -378,6 +395,7 @@ input[type="range"]:not(.scrub)::-moz-range-thumb { width: 14px; height: 14px; b
     $('mesopic').checked = state.look.mesopic > 0.5; $('dither').checked = state.look.dither > 0.5;
     $('size').value = state.size; $('mode').value = state.view.mode; $('facing').value = state.facing;
     $('loop').value = state.loop; $('speed').value = String(state.seconds); $('linger').checked = state.linger;
+    $('speed').disabled = $('linger').disabled = state.loop === 'hold';
     var dome = state.view.mode === 'dome';
     ['facing-row', 'top-row', 'horizon-row'].forEach(function (id) { $(id).style.display = dome ? 'none' : ''; });
     Array.prototype.forEach.call(document.querySelectorAll('#looks .chip'), function (b) { b.setAttribute('aria-pressed', String(b.getAttribute('data-look') === state.lookName)); });
@@ -402,7 +420,7 @@ input[type="range"]:not(.scrub)::-moz-range-thumb { width: 14px; height: 14px; b
   });
   $('hour').addEventListener('input', function () { state.hour = Math.min(23.999, +this.value); u = pace.uAt(state.hour); dirty = true; });
   $('play').addEventListener('click', function () { setPlaying(!state.playing); });
-  $('loop').addEventListener('change', function () { state.loop = this.value; rebuildPace(); });
+  $('loop').addEventListener('change', function () { state.loop = this.value; rebuildPace(); refresh(); });
   $('speed').addEventListener('change', function () { state.seconds = +this.value; });
   $('linger').addEventListener('change', function () { state.linger = this.checked; rebuildPace(); });
   document.addEventListener('keydown', function (e) {
@@ -458,7 +476,7 @@ input[type="range"]:not(.scrub)::-moz-range-thumb { width: 14px; height: 14px; b
     lock(true); var wasPlaying = state.playing; setPlaying(false);
     try {
       var size = sizeNow(), seconds = +$('len').value, fps = +$('fps').value, whole = pace.loops;
-      var result = await Ex.video({ scene: scene(), width: size.width, height: size.height, seconds: seconds, fps: fps,
+      var result = await Ex.video({ scene: scene(), width: size.width, height: size.height, seconds: seconds, fps: fps, hold: state.loop === 'hold',
         from: whole ? state.hour : pace.from, to: whole ? state.hour + 24 : pace.to, linger: state.linger ? 1 : 0,
         onProgress: function (done, total) { if (done % 5 === 0 || done === total) status('Making the video: frame ' + done + ' of ' + total + '.'); } });
       status('The video is ready (' + (result.blob.size / 1048576).toFixed(1) + ' MB).');
@@ -484,6 +502,13 @@ input[type="range"]:not(.scrub)::-moz-range-thumb { width: 14px; height: 14px; b
   if (window.ResizeObserver) new ResizeObserver(layout).observe(wrap); else window.addEventListener('resize', layout);
   window.requestAnimationFrame(function (now) { prev = now; fpsSince = now; tick(now); });
   window.TBASkyDemo = { state: state, renderer: renderer, scene: scene, refresh: refresh, layout: layout };
+  /* The example page sits beside the demo on a web server. A copy of the demo that travels alone has no such
+     neighbour, so the link shows only where the page is really there. */
+  if (window.fetch && /^https?:$/.test(location.protocol)) {
+    fetch('background.html').then(function (r) { return r.ok ? r.text() : ''; }).then(function (text) {
+      if (text.indexOf('TBASkyBackground') > 0) $('as-background').hidden = false;
+    }).catch(function () {});
+  }
 })();
 </script>
 </body>

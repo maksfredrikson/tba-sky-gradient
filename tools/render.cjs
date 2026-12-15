@@ -9,7 +9,7 @@
    node tools/render.cjs frames [options]     the same run as numbered PNGs, for an editor that wants lossless frames
    node tools/render.cjs shot   [options]     a picture of the demo page itself
    node tools/render.cjs check                the graphics card against the reference, pixel by pixel
-   node tools/render.cjs speed  [--size phone] what one frame costs on this machine's graphics card
+   node tools/render.cjs speed  [--size phone] [--night]   what one frame costs on this machine's graphics card
 
    What to draw
      --scene '{"hour":18.3,...}'   settings from the demo's "Copy these settings" button. The options below override it.
@@ -23,6 +23,7 @@
    Video and frames
      --seconds 20  --fps 30
      --run day | dawn | dusk       or  --from 16.5 --to 20
+     --hold                        the clock stands still at --hour and only the stars shimmer: a night that loops without a seam
      --linger 1                    0 = the clock runs evenly, 1 = slow down for dawn and dusk
      --grain 0.01                  film grain. Video gets at least 0.01 unless you say otherwise: without it an encoder
                                    turns a dark smooth sky into bands. --grain 0 switches it off.
@@ -154,12 +155,16 @@ function runOf(a, scene) {
 const CHECK = `(function () {
   var Sky = TBASky, GL = TBASkyGL, out = [];
   var scenes = [{ hour: 12 }, { hour: 6.05 }, { hour: 18.3, view: { compass: 270 } }, { hour: 18.3, view: { heading: 0 } }, { hour: 19.1, view: { heading: 180 } }, { hour: 0.5 },
-    { hour: 17.7, view: { heading: 0, horizon: 0.8, top: 60 } }, { hour: 18.2, view: { mode: 'dome' } }, { hour: 9, view: { mode: 'dome' } }, { hour: 5.6, look: 'measured', view: { heading: 90 } }];
+    { hour: 17.7, view: { heading: 0, horizon: 0.8, top: 60 } }, { hour: 18.2, view: { mode: 'dome' } }, { hour: 9, view: { mode: 'dome' } }, { hour: 5.6, look: 'measured', view: { heading: 90 } },
+    /* the stars: a full night, streaks, shimmer at some moment, the disc, a horizon inside the frame, the first stars of dusk */
+    { hour: 23, time: 3.7, view: { compass: 0 } }, { hour: 2, trail: 0.05, view: { compass: 90 } }, { hour: 22, view: { mode: 'dome' } },
+    { hour: 21, time: 11.2, trail: 0.01, view: { compass: 180, horizon: 0.8, top: 60 } }, { hour: 19.1, time: 0.4, view: { compass: 270 } }];
   scenes.forEach(function (scene) {
     var W = 180, H = 320, c = document.createElement('canvas'); c.width = W; c.height = H;
     var view = GL.create(c, { preserve: true });
     var look = Sky.merge(typeof scene.look === 'string' ? Sky.LOOKS[scene.look] : (scene.look || Sky.LOOKS.tba), { dither: 0, grain: 0 });
-    var U = Sky.frame(Sky.merge(scene, { look: look }), W, H, 0);
+    /* the stars of a full-size frame, so that the small test picture is crowded with them */
+    var U = Sky.frame(Sky.merge(scene, { look: look, pixelScale: W / 1170 }), W, H, 0);
     view.draw(U);
     if (view.kind !== 'webgl') { out.push({ scene: scene, error: 'no WebGL: ' + GL.lastError }); return; }
     var gl = view.gl, px = new Uint8Array(W * H * 4); gl.readPixels(0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, px);
@@ -169,7 +174,8 @@ const CHECK = `(function () {
       for (ch = 0; ch < 3; ch++) { var d = Math.abs(px[g + ch] - ref[o + ch] * a); if (d > max) max = d; if (d > 2) over2++; sum += d; }
       var da = Math.abs(px[g + 3] - ref[o + 3]); if (da > max) max = da;
     }
-    out.push({ scene: scene, max: Math.round(max * 100) / 100, mean: Math.round(sum / (W * H * 3) * 1000) / 1000, over2: over2 });
+    out.push({ scene: scene, max: Math.round(max * 100) / 100, mean: Math.round(sum / (W * H * 3) * 1000) / 1000, over2: over2, dots: U.stars ? U.stars.count : 0 });
+    var done = gl.getExtension('WEBGL_lose_context'); if (done) done.loseContext();     // a browser keeps only so many contexts alive
   });
   var probe = document.createElement('canvas').getContext('webgl'), dbg = probe && probe.getExtension('WEBGL_debug_renderer_info');
   return { results: out, gpu: dbg ? probe.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : 'unknown', uniformVectors: probe ? probe.getParameter(probe.MAX_FRAGMENT_UNIFORM_VECTORS) : 0 };
@@ -184,7 +190,7 @@ const SPEED = `(function (o) {
     var view = GL.create(c, { preserve: true });
     if (view.kind !== 'webgl') { out.push({ size: sz, error: 'no WebGL: ' + GL.lastError }); return; }
     var gl = view.gl, px = new Uint8Array(4), n = o.frames, i;
-    function scene(i) { return { hour: 16.5 + 3.5 * i / n, look: 'tba', view: { compass: 270 } }; }
+    function scene(i) { return o.night ? { hour: 22 + 4 * i / n, time: i / 60, look: 'tba', view: { compass: 270 } } : { hour: 16.5 + 3.5 * i / n, look: 'tba', view: { compass: 270 } }; }
     function one(i) { view.draw(Sky.frame(scene(i), sz[0], sz[1], i)); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px); }
     for (i = 0; i < 20; i++) one(i);
     var t0 = performance.now(); for (i = 0; i < n; i++) one(i); var t1 = performance.now();
@@ -202,7 +208,7 @@ async function main() {
     const r = await withPage('render.html#' + encodeURIComponent(JSON.stringify({ items: [] })), null, { outDir: path.join(ROOT, 'out') }, page => page.evaluate(CHECK));
     console.log('  graphics card: ' + r.gpu + ' (fragment uniform vectors: ' + r.uniformVectors + ', the shader needs 172)');
     let worst = 0;
-    r.results.forEach(x => { console.log('  ' + JSON.stringify(x.scene) + '  ' + (x.error || 'largest difference ' + x.max + ' of 255, mean ' + x.mean + ', pixels off by more than 2: ' + x.over2)); worst = Math.max(worst, x.error ? 999 : x.max); });
+    r.results.forEach(x => { console.log('  ' + JSON.stringify(x.scene) + '  ' + (x.error || 'largest difference ' + x.max + ' of 255, mean ' + x.mean + ', pixels off by more than 2: ' + x.over2 + (x.dots ? ' (' + x.dots + ' star dots)' : ''))); worst = Math.max(worst, x.error ? 999 : x.max); });
     console.log(worst <= 2 ? '  The graphics card draws the reference picture.' : '  DIFFERENT from the reference: look into it.');
     process.exitCode = worst <= 2 ? 0 : 1;
     return;
@@ -210,8 +216,8 @@ async function main() {
   if (cmd === 'speed') {
     const size = sizeOf(a.size || 'phone'), half = [Math.round(size.width / 2), Math.round(size.height / 2)], third = [Math.round(size.width / 3), Math.round(size.height / 3)];
     const r = await withPage('render.html#' + encodeURIComponent(JSON.stringify({ items: [] })), null, { outDir: path.join(ROOT, 'out') },
-      page => page.evaluate(SPEED + '(' + JSON.stringify({ sizes: [[size.width, size.height], half, third], frames: +(a.frames || 300) }) + ')'));
-    console.log('  graphics card: ' + r.gpu);
+      page => page.evaluate(SPEED + '(' + JSON.stringify({ sizes: [[size.width, size.height], half, third], frames: +(a.frames || 300), night: !!a.night }) + ')'));
+    console.log('  graphics card: ' + r.gpu + (a.night ? '; a night with its stars, 22:00 to 02:00' : '; late afternoon into dusk, 16:30 to 20:00'));
     r.results.forEach(x => console.log('  ' + x.size[0] + ' x ' + x.size[1] + ': ' + (x.error || x.ms.toFixed(2) + ' ms a frame (' + Math.round(1000 / x.ms) + ' frames a second if it did nothing else); of that ' + x.prepareMs.toFixed(3) + ' ms is the arithmetic before drawing')));
     console.log('  This is this machine. A phone is several times slower: measure there before animating at full size.');
     return;
@@ -241,9 +247,10 @@ async function main() {
     });
     await runJob(items, path.join(out.dir, a.out && a.out !== true ? '' : 'kit'), a);
   } else if (cmd === 'video' || cmd === 'frames') {
-    const size = sizeOf(a.size || 'story'), run = runOf(a, scene), seconds = +(a.seconds || 20), fps = +(a.fps || 30);
+    const size = sizeOf(a.size || 'story'), run = a.hold ? { label: 'hold-' + clock(scene.hour) } : runOf(a, scene), seconds = +(a.seconds || 20), fps = +(a.fps || 30);
     const base = 'tba-sky_' + size.width + 'x' + size.height + '_' + run.label + '_' + seconds + 's';
     const item = { scene, width: size.width, height: size.height, seconds, fps, from: run.from, to: run.to, linger: a.linger === undefined ? 1 : +a.linger };
+    if (a.hold) item.hold = true;
     if (a.grain !== undefined) item.grain = +a.grain;
     if (a.bitrate !== undefined) item.bitrate = +a.bitrate;
     if (a.quantizer !== undefined) item.quantizer = +a.quantizer;

@@ -3,7 +3,7 @@
 /* Checks a video made by tools/render.cjs: plays it back in Chrome, compares chosen frames with the same frames
    drawn fresh, and saves what it decoded so a person can look.
 
-   node tools/verify-video.cjs --file out/x.mp4 [the same options the video was made with: --size --seconds --fps --run --linger --grain ...]
+   node tools/verify-video.cjs --file out/x.mp4 [the same options the video was made with: --size --seconds --fps --run --hold --linger --grain ...]
 
    Prints, per frame: how far the decoded colours are from the source (mean, and the average shift per channel, which
    shows a colour or brightness shift), and how well the fine noise that hides banding survived the encoder. */
@@ -29,8 +29,7 @@ const PAGE = `(async function (o) {
     await new Promise(function (res) { requestAnimationFrame(function () { requestAnimationFrame(res); }); });
     ctx.drawImage(v, 0, 0);
     var got = ctx.getImageData(0, 0, W, H).data;
-    var hour = pace.hourAt(pace.loops ? i / n : (n === 1 ? 0 : i / (n - 1)));
-    var scene = Sky.merge(o.scene, { hour: hour, look: look });
+    var scene = Ex.moment(o.scene, pace, i, n, o.fps, look, o.hold), hour = scene.hour;      // the frame as the video made it: its hour, and its stars' time and streaks
     sctx.drawImage(Ex.drawScene(scene, W, H, i + 1, null), 0, 0);
     var src = sctx.getImageData(0, 0, W, H).data;
     var sum = [0, 0, 0], abs = 0, max = 0, x, y, ch;
@@ -68,7 +67,7 @@ async function main() {
   const seconds = +(a.seconds || 20), fps = +(a.fps || 30), n = Math.round(seconds * fps);
   const indices = a.frames && a.frames !== true ? a.frames.split(',').map(Number) : [0, Math.floor(n * 0.25), Math.floor(n * 0.5), Math.floor(n * 0.75), n - 1];
   const o = { url: '/__out/' + path.basename(file), scene, seconds, fps, from: run.from === undefined ? null : run.from, to: run.to === undefined ? null : run.to,
-    linger: a.linger === undefined ? 1 : +a.linger, grain: a.grain === undefined ? null : +a.grain, indices, save: !a.nosave, base: path.basename(file, path.extname(file)) };
+    linger: a.linger === undefined ? 1 : +a.linger, grain: a.grain === undefined ? null : +a.grain, hold: !!a.hold, indices, save: !a.nosave, base: path.basename(file, path.extname(file)) };
   const r = await R.withPage('render.html#' + encodeURIComponent(JSON.stringify({ items: [] })), null, { outDir }, page => page.evaluate(PAGE + '(' + JSON.stringify(o) + ')'));
   console.log('  plays back as ' + r.width + ' x ' + r.height + ', ' + r.duration.toFixed(3) + ' s');
   r.frames.forEach(f => console.log('  frame ' + String(f.index).padStart(4) + '  ' + f.hour.toFixed(2) + ' h  colours off by ' + f.meanAbs + ' of 255 on average (largest ' + f.max + '), shift r/g/b ' + f.shift.join(' / ') +

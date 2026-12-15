@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 'use strict';
-/* Is the animation free of steps? Three reports, all on the reference picture (no dither, no grain), in 8-bit levels.
+/* Is the animation free of steps? Four reports, all on the reference picture (no dither, no grain), in 8-bit levels.
 
    node tools/check-smooth.cjs [--seconds 60] [--fps 60] [--linger 1] [--facing W]
        walks a whole-day loop frame by frame: the largest change between neighbouring frames anywhere in the
@@ -9,7 +9,9 @@
        moves the sun in steps of 0.002 degrees from -30 to +12 and lists sudden jumps: a step several times larger
        than the steps around it. There should be none. Run it after any change to the table or to prepare().
    node tools/check-smooth.cjs --rate
-       how fast the picture changes per degree of sun, degree by degree: what the pacing of a loop is shaped on */
+       how fast the picture changes per degree of sun, degree by degree: what the pacing of a loop is shaped on
+   node tools/check-smooth.cjs --stars [--size 1170x2532] [--facing W]
+       follows every star through the evening and the night of a whole-day loop: none may come or go with a jump */
 const Sky = require('../src/sky-core.js');
 const has = name => process.argv.includes('--' + name);
 const arg = (name, dflt) => { const i = process.argv.indexOf('--' + name); return i >= 0 ? process.argv[i + 1] : dflt; };
@@ -48,6 +50,39 @@ if (has('scan')) {
   }
   console.log(total ? 'PROBLEM: the picture jumps at the sun elevations listed.' : 'No jumps: the picture changes evenly as the sun moves.');
   process.exit(total ? 1 : 0);
+}
+
+if (has('stars')) {
+  /* Shimmer and streaks are off, so that what is left is the star itself: where it is and how strongly it is drawn.
+     A star is followed by its number in the field. It may come and go only while it is too faint to see, or by
+     sliding over the frame's edge. */
+  const m = /^(\d+)x(\d+)$/.exec(arg('size', '1170x2532')), W = +m[1], H = +m[2], facing = arg('facing', 'W');
+  const seconds = +arg('seconds', 60), fps = +arg('fps', 60), n = Math.round(seconds * fps), pace = Sky.pacing({ latitude: 40, dayOfYear: 80, linger: +arg('linger', 1) });
+  const still = Sky.merge(look, { twinkle: 0 }), edge = 12;
+  let prev = null, frames = 0, most = 0, mostDots = 0, change = { size: 0 }, pop = { size: 0 }, move = 0;
+  for (let i = 0; i < n; i++) {
+    const hour = pace.hourAt(i / n), U = Sky.frame({ hour, look: still, view: FACING[facing] }, W, H), ids = [], S = Sky.stars(U, ids), now = new Map();
+    if (U.sunPosition.elevation > -1) { prev = null; continue; }
+    if (S) for (let k = 0; k < S.count; k++) now.set(ids[k], [S.data[k * 7 + 6], S.data[k * 7], S.data[k * 7 + 1]]);
+    frames++; if (now.size > most) most = now.size; mostDots = Math.max(mostDots, S ? S.count : 0);
+    if (prev) {
+      const inside = p => p[1] > edge && p[1] < W - edge && p[2] > edge && p[2] < H - edge;
+      for (const [id, p] of now) {
+        const q = prev.get(id);
+        if (q) { const d = Math.abs(p[0] - q[0]); if (d > change.size) change = { size: d, hour, alpha: p[0] }; move = Math.max(move, Math.hypot(p[1] - q[1], p[2] - q[2])); }
+        else if (inside(p) && p[0] > pop.size) pop = { size: p[0], hour, what: 'came' };
+      }
+      for (const [id, q] of prev) if (!now.has(id) && inside(q) && q[0] > pop.size) pop = { size: q[0], hour, what: 'went' };
+    }
+    prev = now;
+  }
+  console.log(`${seconds} s loop at ${fps} frames a second, ${W} x ${H}, facing ${facing}: ${frames} frames with the sun below the horizon, up to ${most} stars in the frame`);
+  console.log(`  largest change of one star's strength between two frames: ${(change.size * 255).toFixed(2)} of 255${change.size ? ` (at ${change.hour.toFixed(2)} h, a star drawn at ${(change.alpha * 255).toFixed(0)})` : ''}`);
+  console.log(`  strongest star that came or went inside the frame: ${(pop.size * 255).toFixed(2)} of 255${pop.size ? ` (${pop.what} at ${pop.hour.toFixed(2)} h)` : ''}`);
+  console.log(`  fastest star: ${move.toFixed(1)} pixels from one frame to the next`);
+  const bad = pop.size * 255 > 1.5 || change.size * 255 > 8;
+  console.log(bad ? 'PROBLEM: a star jumps.' : 'No jumps: every star fades in and out below what can be seen, and none changes abruptly.');
+  process.exit(bad ? 1 : 0);
 }
 
 if (has('rate')) {

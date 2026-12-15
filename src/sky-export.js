@@ -123,6 +123,17 @@
     return look;
   }
 
+  /* The scene of frame i of n in a run. Besides the hour it carries what the stars need: the time their shimmer runs
+     on, and how much sky passes during the frame, so that a fast run draws them as short streaks instead of jumping
+     dots. hold: the clock stands still and only the stars shimmer; such a run loops without a seam, as a whole day does. */
+  function moment(scene, pace, i, n, fps, look, hold) {
+    if (hold) return Sky.merge(scene, { look: look, time: i / fps, timeLoop: n / fps, trail: 0 });
+    function at(k) { return pace.hourAt(pace.loops ? k / n : (n === 1 ? 0 : Math.min(Math.max(k / (n - 1), 0), 1))); }
+    var passed = at(i + 0.5) - at(i - 0.5);
+    if (passed < 0) passed += pace.to - pace.from;
+    return Sky.merge(scene, { hour: at(i), look: look, time: i / fps, timeLoop: pace.loops ? n / fps : 0, trail: passed });
+  }
+
   /* ---------- H.264 through WebCodecs ---------- */
   function levelFor(width, height, fps) {
     var mbs = Math.ceil(width / 16) * Math.ceil(height / 16), rate = mbs * fps;
@@ -133,10 +144,11 @@
   function hex2(n) { return (n < 16 ? '0' : '') + n.toString(16).toUpperCase(); }
   function canRecord() { return typeof VideoEncoder === 'function' && typeof VideoFrame === 'function'; }
 
-  /* o: { scene, width, height, seconds, fps = 30, from, to, linger, background, grain,
+  /* o: { scene, width, height, seconds, fps = 30, from, to, linger, hold, background, grain,
           quantizer (0..51, lower is finer and larger; default 16) or bitrate (bits a second, switches to a bitrate target),
           onProgress(done, total), signal: { cancelled } }
      The run goes from hour `from` to hour `to` (default: the whole day from scene.hour, a seamless loop).
+     hold: true keeps the clock at scene.hour instead: a night whose stars shimmer, also a seamless loop.
      A sky is the hardest picture for a video encoder: smooth, dark, slowly changing. Two things keep it from breaking
      into bands: a fixed fine quantizer where the browser offers one, and film grain in the picture (see `grain`). */
   async function video(o) {
@@ -173,8 +185,7 @@
     for (i = 0; i < n; i++) {
       if (failure) break;
       if (o.signal && o.signal.cancelled) { try { encoder.close(); } catch (e) { /* already closed */ } throw new Error('cancelled'); }
-      var hour = pace.hourAt(pace.loops ? i / n : (n === 1 ? 0 : i / (n - 1)));
-      var canvas = drawScene(Sky.merge(scene, { hour: hour, look: look }), width, height, i + 1, background);
+      var canvas = drawScene(moment(scene, pace, i, n, fps, look, o.hold), width, height, i + 1, background);
       var vf = new VideoFrame(canvas, { timestamp: Math.round(i * 1e6 / fps), duration: Math.round(1e6 / fps), alpha: 'discard' });
       encoder.encode(vf, fixed ? { keyFrame: i % fps === 0, avc: { quantizer: quantizer } } : { keyFrame: i % fps === 0 });
       vf.close();
@@ -189,7 +200,7 @@
     if (!description) throw new Error('The encoder gave no stream description.');
     var blob = mp4({ width: width, height: height, fps: fps, samples: samples, avcC: description, color: color });
     return { blob: blob, info: { codec: config.codec, frames: n, fps: fps, seconds: n / fps, bytes: blob.size, megabitsPerSecond: Math.round(blob.size * 8 / (n / fps) / 1e5) / 10,
-      rate: fixed ? 'quantizer ' + quantizer : 'target ' + Math.round(bitrate / 1e6) + ' Mbit/s', grain: look.grain, color: color, renderer: surface.view.kind, loops: pace.loops } };
+      rate: fixed ? 'quantizer ' + quantizer : 'target ' + Math.round(bitrate / 1e6) + ' Mbit/s', grain: look.grain, color: color, renderer: surface.view.kind, loops: pace.loops || !!o.hold } };
   }
 
   /* The frames of the same run as PNGs, for an editor that wants a lossless sequence. onFrame(blob, index, total) may return a promise. */
@@ -199,11 +210,10 @@
     var background = o.background || (isDome(scene) ? groundCss(scene) : null), look = videoLook(scene, o.grain);
     for (i = 0; i < n; i++) {
       if (o.signal && o.signal.cancelled) throw new Error('cancelled');
-      var hour = pace.hourAt(pace.loops ? i / n : (n === 1 ? 0 : i / (n - 1)));
-      await o.onFrame(await still({ scene: Sky.merge(scene, { hour: hour, look: look }), width: o.width, height: o.height, seed: i + 1, background: background }), i, n);
+      await o.onFrame(await still({ scene: moment(scene, pace, i, n, fps, look, o.hold), width: o.width, height: o.height, seed: i + 1, background: background }), i, n);
     }
     return { frames: n, fps: fps, grain: look.grain };
   }
 
-  return { SIZES: SIZES, VIDEO_GRAIN: VIDEO_GRAIN, still: still, video: video, frames: frames, videoLook: videoLook, mp4: mp4, canRecord: canRecord, rendererKind: rendererKind, drawScene: drawScene };
+  return { SIZES: SIZES, VIDEO_GRAIN: VIDEO_GRAIN, still: still, video: video, frames: frames, moment: moment, videoLook: videoLook, mp4: mp4, canRecord: canRecord, rendererKind: rendererKind, drawScene: drawScene };
 });

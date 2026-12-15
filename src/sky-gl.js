@@ -4,7 +4,11 @@
    so the web and the app draw from one source.
 
    var view = TBASkyGL.create(canvas);          // WebGL if it is there, otherwise the CPU (slower, same picture)
-   view.draw(TBASky.uniforms(sky, viewOptions, canvas.width, canvas.height, sunAzimuth, seed)); */
+   view.draw(TBASky.frame(scene, canvas.width, canvas.height, seed));
+
+   The stars are a second, small pass over the sky: one soft dot each, from TBASky.stars() (the frame carries them).
+
+   var sky = TBASkyGL.background(canvas, { scene: {...} });    // a live background for a page: see below */
 (function (root, factory) {
   var node = typeof module === 'object' && module.exports;
   var api = factory(node ? require('./sky-core.js') : root.TBASky);
@@ -124,6 +128,28 @@
   ].join('\n');
 
   var VERT = 'attribute vec2 a; void main() { gl_Position = vec4(a, 0.0, 1.0); }';
+  /* The stars. Every dot is a small square, two triangles; its profile is worked out per pixel, as TBASky.starDot() does. */
+  var STAR_VERT = [
+    'attribute vec4 a_dot;     // centre x, y (pixels from the top left), sigma (pixels), alpha',
+    'attribute vec4 a_tint;    // r, g, b (display sRGB), which corner of the square: 0..3',
+    'uniform vec4 u_res;',
+    'varying vec2 v_d;         // distance from the centre, in sigmas',
+    'varying vec4 v_col;',
+    'void main() {',
+    '  v_d = (vec2(mod(a_tint.w, 2.0), floor(a_tint.w * 0.5)) * 2.0 - 1.0) * ' + Sky.STAR_EDGE.toFixed(2) + ';',
+    '  v_col = vec4(a_tint.rgb, a_dot.w);',
+    '  vec2 p = a_dot.xy + v_d * a_dot.z;',
+    '  gl_Position = vec4(p.x / u_res.x * 2.0 - 1.0, 1.0 - p.y / u_res.y * 2.0, 0.0, 1.0);',
+    '}'].join('\n');
+  var STAR_FRAG = [
+    'precision highp float;',
+    'varying vec2 v_d;',
+    'varying vec4 v_col;',
+    'void main() {',
+    '  float g = (exp(-0.5 * dot(v_d, v_d)) - ' + Sky.STAR_FLOOR.toFixed(8) + ') / ' + (1 - Sky.STAR_FLOOR).toFixed(8) + ';',
+    '  gl_FragColor = vec4(v_col.rgb, v_col.a * max(g, 0.0));',
+    '}'].join('\n');
+  var CORNERS = [0, 1, 2, 2, 1, 3];
   var FRAG = 'precision highp float;\n' + SHADER + '\nvoid main() { gl_FragColor = tbaSky(vec2(gl_FragCoord.x, u_res.y - gl_FragCoord.y)); }\n';
   var FLUTTER = '#version 460 core\n\n// Generated from src/sky-gl.js by tools/build.cjs. Do not edit here.\n\n#include <flutter/runtime_effect.glsl>\n\nprecision highp float;\n\nout vec4 fragColor;\n\n' +
     SHADER + '\n\nvoid main() {\n  fragColor = tbaSky(FlutterFragCoord().xy);\n}\n';
@@ -149,21 +175,50 @@
       if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) { api.lastError = gl.getShaderInfoLog(s); return null; }
       return s;
     }
-    var vs = sh(gl.VERTEX_SHADER, VERT), fs = sh(gl.FRAGMENT_SHADER, FRAG);
-    if (!vs || !fs) return null;
-    var pr = gl.createProgram(); gl.attachShader(pr, vs); gl.attachShader(pr, fs); gl.linkProgram(pr);
-    if (!gl.getProgramParameter(pr, gl.LINK_STATUS)) { api.lastError = gl.getProgramInfoLog(pr); return null; }
-    gl.useProgram(pr);
+    function program(vsrc, fsrc, attributes) {
+      var vs = sh(gl.VERTEX_SHADER, vsrc), fs = sh(gl.FRAGMENT_SHADER, fsrc);
+      if (!vs || !fs) return null;
+      var p = gl.createProgram(); gl.attachShader(p, vs); gl.attachShader(p, fs);
+      attributes.forEach(function (name, i) { gl.bindAttribLocation(p, i, name); });
+      gl.linkProgram(p);
+      if (!gl.getProgramParameter(p, gl.LINK_STATUS)) { api.lastError = gl.getProgramInfoLog(p); return null; }
+      return p;
+    }
+    var pr = program(VERT, FRAG, ['a']);
+    if (!pr) return null;
     var buf = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, buf);
     gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
-    var loc = gl.getAttribLocation(pr, 'a'); gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
     var L = {};
     UNIFORMS.forEach(function (u) { L[u[0]] = gl.getUniformLocation(pr, u[1] > 1 ? u[0] + '[0]' : u[0]); });
+    /* the stars' own small program; if it does not build, the sky is drawn without them */
+    var sp = program(STAR_VERT, STAR_FRAG, ['a_dot', 'a_tint']), sres = sp && gl.getUniformLocation(sp, 'u_res'), sbuf = sp && gl.createBuffer(), sdata = new Float32Array(0);
     gl.disable(gl.DEPTH_TEST); gl.disable(gl.BLEND);
+    gl.enableVertexAttribArray(0);
+    function drawStars(U) {
+      var S = U.stars, n = S.count, d = S.data, need = n * 48, i, k, o = 0;
+      if (sdata.length < need) sdata = new Float32Array(Math.max(need, sdata.length * 2, 48 * 256));
+      for (i = 0; i < n; i++) for (k = 0; k < 6; k++) {
+        var q = i * 7;
+        sdata[o++] = d[q]; sdata[o++] = d[q + 1]; sdata[o++] = d[q + 2]; sdata[o++] = d[q + 6];
+        sdata[o++] = d[q + 3]; sdata[o++] = d[q + 4]; sdata[o++] = d[q + 5]; sdata[o++] = CORNERS[k];
+      }
+      gl.useProgram(sp);
+      gl.uniform4f(sres, U.width, U.height, 0, 0);
+      gl.bindBuffer(gl.ARRAY_BUFFER, sbuf);
+      gl.bufferData(gl.ARRAY_BUFFER, sdata.subarray(0, need), gl.DYNAMIC_DRAW);
+      gl.vertexAttribPointer(0, 4, gl.FLOAT, false, 32, 0);
+      gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 4, gl.FLOAT, false, 32, 16);
+      /* over the sky with ordinary alpha; the sky's own alpha (a dome's edge) stays as it is */
+      gl.enable(gl.BLEND); gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ZERO, gl.ONE);
+      gl.drawArrays(gl.TRIANGLES, 0, n * 6);
+      gl.disable(gl.BLEND); gl.disableVertexAttribArray(1);
+    }
     return {
       kind: 'webgl', gl: gl,
       draw: function (U) {
         gl.viewport(0, 0, canvas.width, canvas.height);
+        gl.useProgram(pr);
+        gl.bindBuffer(gl.ARRAY_BUFFER, buf); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
         gl.uniform4f(L.u_res, U.width, U.height, 0, 0);
         gl.uniform4fv(L.u_view, U.view); gl.uniform4fv(L.u_view2, U.view2); gl.uniform4fv(L.u_sun, U.sun); gl.uniform4fv(L.u_look, U.look);
         gl.uniform4fv(L.u_ground, U.ground); gl.uniform4fv(L.u_mieK, U.mieK); gl.uniform4fv(L.u_tone, U.tone); gl.uniform4fv(L.u_dim, U.dim);
@@ -171,6 +226,7 @@
         gl.uniform4fv(L.u_sky, U.sky); gl.uniform4fv(L.u_mie, U.mie);
         gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT);
         gl.drawArrays(gl.TRIANGLES, 0, 3);
+        if (sp && U.stars && U.stars.count) drawStars(U);
       }
     };
   }
@@ -187,6 +243,7 @@
         var V = {}; for (var k in U) V[k] = U[k];
         V.width = w; V.height = h;
         if (U.view2[0] > 0.5) V.view = [U.view[0] * s, U.view[1] * s, U.view[2] * s, U.view[3]];
+        if (U.stars) { V.scene = Sky.merge(U.scene, { pixelScale: (U.scene.pixelScale || 1) * s }); V.stars = Sky.stars(V); }
         if (!small) small = document.createElement('canvas');
         small.width = w; small.height = h;
         small.getContext('2d').putImageData(new ImageData(Sky.render(V, null), w, h), 0, 0);
@@ -197,9 +254,52 @@
     };
   }
 
+  /* A live background for a page. Give it a canvas that CSS sizes, for example
+       canvas { position: fixed; inset: 0; width: 100%; height: 100%; }
+     and it keeps the canvas sharp, draws again only when something changed, and stays alive only where that costs
+     little: the stars shimmer at about thirty pictures a second, and a followed clock moves the sky by itself.
+
+       var sky = TBASkyGL.background(canvas, { scene: { hour: 23, look: 'tba', view: { compass: 270 } } });
+       sky.set({ hour: 4 });     // change the scene: only the fields given
+       sky.stop();
+
+     options: scene        what to draw (see TBASky.SCENE). Its hour is used as it is ...
+              place        ... unless a place is given: { latitude, longitude } follows the real time of day there
+              pixelRatio   the most device pixels per CSS pixel to draw at (default 2; the stars are finer at 3)
+              fps          pictures a second while the stars shimmer (default 30)
+     The shimmer is left out for people who ask their system for less motion. A hidden page draws nothing. */
+  function background(canvas, options) {
+    var o = options || {}, view = api.create(canvas), scene = Sky.merge(Sky.SCENE, o.scene), stopped = false, dirty = true, last = -1e9, shimmer = false, raf = 0;
+    var calm = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (view.kind === 'cpu') view.scale = 0.25;
+    function fit() {
+      var own = window.devicePixelRatio || 1, dpr = Math.min(own, o.pixelRatio || 2);
+      var w = Math.max(2, Math.round(canvas.clientWidth * dpr)), h = Math.max(2, Math.round(canvas.clientHeight * dpr));
+      if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; dirty = true; }
+      return dpr / own;
+    }
+    function tick(now) {
+      if (stopped) return;
+      raf = requestAnimationFrame(tick);
+      var scale = fit(), since = now - last;
+      if (!dirty && !(shimmer && since >= 1000 / (o.fps || 30) - 2) && !(o.place && since > 20000)) return;
+      var s = o.place ? Sky.merge(scene, Sky.sceneAt(new Date(), o.place.latitude, o.place.longitude)) : scene;
+      var U = Sky.frame(Sky.merge(s, { time: calm ? 0 : now / 1000, pixelScale: scale }), canvas.width, canvas.height, 0);
+      view.draw(U);
+      shimmer = !calm && !!U.stars && U.stars.live; dirty = false; last = now;
+    }
+    raf = requestAnimationFrame(tick);
+    return {
+      view: view,
+      set: function (changes) { scene = Sky.merge(scene, changes); dirty = true; },
+      stop: function () { stopped = true; cancelAnimationFrame(raf); }
+    };
+  }
+
   var api = {
     SHADER: SHADER, FRAGMENT_WEBGL: FRAG, FRAGMENT_FLUTTER: FLUTTER, UNIFORMS: UNIFORMS, pack: pack, lastError: null,
-    create: function (canvas, opts) { return (!(opts && opts.cpu) && createGL(canvas, opts)) || createCPU(canvas); }
+    create: function (canvas, opts) { return (!(opts && opts.cpu) && createGL(canvas, opts)) || createCPU(canvas); },
+    background: background
   };
   return api;
 });

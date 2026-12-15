@@ -1,6 +1,6 @@
 # TBA Sky in the app (Flutter)
 
-The app's form of the sky model: the same table, the same shader and a Dart port of the arithmetic.
+The app's form of the sky model: the same table, the same shader and a Dart port of the arithmetic, the night's stars included.
 
 **Not compiled, not run.** There is no Flutter or Dart SDK on the Mac this was written on. The Dart was written against the JavaScript and read through, nothing more. The first step in the app is to run the test below.
 
@@ -10,8 +10,8 @@ Nothing here has been copied into the app. Do that when the integration is wante
 
 | File | What |
 |---|---|
-| `lib/sky/sky_model.dart` | The model: `SkyModel`, `SkyLook`, `SkyView`, `SkyScene`, `SunPosition`, `SkyMoment`, `SkyUniforms`, `SkyStop` |
-| `lib/sky/sky_view.dart` | Widgets and painters: `TbaSky`, `TbaSkyNow`, `SkyShaderPainter`, `SkyGradientPainter` |
+| `lib/sky/sky_model.dart` | The model: `SkyModel`, `SkyLook`, `SkyView`, `SkyScene`, `SunPosition`, `SkyMoment`, `SkyUniforms`, `SkyStop`, `SkyStars` |
+| `lib/sky/sky_view.dart` | Widgets and painters: `TbaSky`, `TbaSkyNow`, `SkyShaderPainter`, `SkyGradientPainter`, `SkyStarsPainter` |
 | `lib/sky/sky_table_meta.dart` | Generated: the table's sizes. Must come from the same build as the table |
 | `shaders/sky.frag` | Generated: the fragment shader |
 | `assets/sky/sky-table.bin` | Generated: the baked table, 108 KB |
@@ -39,7 +39,7 @@ flutter:
 flutter test test/sky_model_test.dart
 ```
 
-It compares sun positions, prepared skies, packed shader inputs, pixels and gradient stops for 7 scenes with the JavaScript. If it fails, the Dart port has a mistake: the JavaScript is the reference.
+It compares sun positions, prepared skies, packed shader inputs, pixels and gradient stops for 7 scenes with the JavaScript, and the stars' dots (how many, where, how large, what colour, how strong) for 8 frames at phone sizes and pixel ratios. If it fails, the Dart port has a mistake: the JavaScript is the reference.
 
 ## Using it
 
@@ -57,6 +57,23 @@ TbaSkyNow(model: model, latitude: 52.5, longitude: 13.4)    // the real sky of a
 - `SkyLook.tba` is the default look. `SkyLook.measured` is the colour the physics gives. `copyWith` changes single values.
 - To animate, change `hour` (or the `SunPosition` in `TbaSky.forSun`) each frame. The model's part costs a few microseconds; the shader's cost is per pixel.
 
+## The stars
+
+With the sun down, `TbaSky` and `TbaSkyNow` draw the stars by themselves: a layer of soft dots over the sky, made to sit behind an interface. The folder above explains what they are (a generated field that behaves like the real sky; not the real constellations).
+
+- **Settings** are in the look: `stars` (how deep they go, 0 = none, default 0.7), `twinkle` (how much they shimmer, 0 = still, default 0.6) and `starSize` (the radius of a faint star in device pixels, default 1).
+
+```dart
+TbaSky(model: model, hour: 23, look: SkyLook.tba.copyWith(stars: 0.5, twinkle: 0.4))
+```
+
+- **A layer of their own.** The widget is a stack of three: the sky, the stars, the child. Each of the first two has its own `RepaintBoundary`, so the shimmer repaints the dots and the child's repaints leave the sky alone. `SkyStarsPainter` draws every dot as the same small picture, scaled and tinted, in one `drawRawAtlas` call. It works over the shader and over the plain gradient.
+- **The shimmer's clock.** A ticker in `TbaSky`, at about 30 pictures a second. It runs only while there is a star to draw whose shimmer can be seen: not by day, not through bright twilight. It also stands still with `shimmer: false`, with `twinkle: 0`, when the device asks for less motion (`MediaQuery.disableAnimations`), and when the route is not showing (the ticker follows `TickerMode`).
+- **The device pixel ratio.** A star's size and how many stars a frame shows are a matter of device pixels. The widget reads `MediaQuery`'s `devicePixelRatio`; with `SkyModel.stars` or `SkyStarsPainter` used directly, pass it as `pixelRatio`.
+- **Following the clock.** `TbaSkyNow` reads the clock every 30 seconds by day (`every`) and every 2 seconds with the sun down (`starEvery`): the stars cross a phone's screen at about a tenth of a pixel a second, so they drift instead of hopping.
+- **A fast run.** If the app animates `hour`, pass `trail`: the hours of sky that go by in one frame. Each star is then drawn as a streak that long.
+- **The model alone.** `model.starsOf(scene, width, height, pixelRatio: ...)` returns `SkyStars`: seven numbers a dot (x, y, radius, colour, strength). `SunPosition` from `sunPosition` or `sunAt` carries how far the star field has turned.
+
 ## The app's rules
 
 - **Colours from the app's palette.** The sky's colours are computed, so they do not come from the app's colour constants. One colour is fixed: the ground beyond the horizon, `SkyView.ground`, which defaults to `#1A1E23` as sRGB 0..1. When the horizon is inside the frame, pass the matching palette colour instead of relying on the default.
@@ -67,7 +84,8 @@ TbaSkyNow(model: model, latitude: 52.5, longitude: 13.4)    // the real sky of a
 - That the shader compiles for the app's renderers. It uses `for` loops with fixed bounds, a local array of 9 floats, and two uniform arrays (`u_sky[144]`, `u_mie[16]`): 688 floats in all, set in declaration order by `SkyUniforms.pack()`.
 - The frame time while animating at full size. On a Mac (Apple M5) the same shader takes 1.25 ms at 1170×2532 in WebGL; a phone is several times slower. If it is too much, use the gradient, or draw the shader smaller and scale it up.
 - That the picture matches the demo: same hour, same view, same look.
+- The stars. That the dots are soft points in the star's own colour: `drawRawAtlas` is used with `BlendMode.modulate`, a white dot picture times each star's colour and strength. That their size is right on the device's screen: the faintest are about one device pixel in radius. And what the shimmer costs. The star layer itself is light (about 770 dots on a phone; working them out takes about half a millisecond in JavaScript on a Mac, and the Dart has not been timed). But with Impeller the sky's full-screen shader under it may be run again for every star picture, 30 times a second. If that is too much on a phone, give the night the plain gradient (`useShader: false`: deep in the night it is nearly the same picture; in twilight it loses the side the sun went down on), or set `shimmer: false`.
 
 ## Not ported
 
-`dayEvents`, `phase`, `pacing` and the CPU picture. The app does not need them to draw. `pacing` (the loop that slows down while the sky is changing) is about forty lines in `src/sky-core.js` if an animated run is wanted in the app.
+`dayEvents`, `phase`, `pacing`, the CPU picture, `pixelScale` (a small preview of a larger frame; here `pixelRatio` says how fine the screen is) and the page-background helper. The app does not need them to draw. `pacing` (the loop that slows down while the sky is changing) is about forty lines in `src/sky-core.js` if an animated run is wanted in the app.
