@@ -21,7 +21,7 @@
    How large
      --size post | square | story | wide | phone | store65 | store69 | 1080x1350     (kit: a comma list, default all)
    A flock of birds
-     --birds 40                    how many: 0 = none (the default)
+     --birds 600                   how many, up to 2,000: 0 = none (the default). A few dozen read as birds, hundreds as one body
      --bird-size 1  --bird-activity 0.4  --bird-seed 1      how near they are, how lively, which flock
      --time 12  --loop 0           the moment the flock is at, in seconds, and the length of the loop that moment belongs to
                                    (0 = no loop). The same options draw the same picture again: a still at --time 3
@@ -201,6 +201,8 @@ const CHECK = `(function () {
     { hour: 17, time: 71.7, look: Sky.merge(Sky.LOOKS.tba, { birds: 50, birdSize: 3.5, birdSeed: 7 }), view: { heading: 0, horizon: 0.8, top: 60 } },
     { hour: 12, time: 3, look: Sky.merge(Sky.LOOKS.tba, { birds: 200 }), view: { compass: 180 } },
     { hour: 6.6, time: 200, look: Sky.merge(Sky.LOOKS.measured, { birds: 30, birdSize: 4, birdActivity: 0 }), view: { compass: 90 } },
+    /* a large flock as it is meant to be seen, in the closing stretch of a loop */
+    { hour: 18.3, time: 27, timeLoop: 30, look: Sky.merge(Sky.LOOKS.tba, { birds: 1200, birdActivity: 0.8 }), view: { compass: 270 } },
     /* the stars: a full night, streaks, shimmer at some moment, the disc, a horizon inside the frame, the first stars of dusk */
     { hour: 23, time: 3.7, view: { compass: 0 } }, { hour: 2, trail: 0.05, view: { compass: 90 } }, { hour: 22, view: { mode: 'dome' } },
     { hour: 21, time: 11.2, trail: 0.01, view: { compass: 180, horizon: 0.8, top: 60 } }, { hour: 19.1, time: 0.4, view: { compass: 270 } }];

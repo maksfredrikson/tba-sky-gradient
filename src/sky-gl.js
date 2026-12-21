@@ -379,6 +379,7 @@
     var calm = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
     if (view.kind === 'cpu') view.scale = 0.25;
     var flying = false;       // birds in the picture: it is drawn again, at the same rate as for the stars' shimmer
+    var clock = Sky.flockClock();     // and a flock that is new to the page starts at the start of its round
     function fit() {
       var own = window.devicePixelRatio || 1, dpr = Math.min(own, o.pixelRatio || 2);
       var w = Math.max(2, Math.round(canvas.clientWidth * dpr)), h = Math.max(2, Math.round(canvas.clientHeight * dpr));
@@ -391,7 +392,7 @@
       var scale = fit(), since = now - last;
       if (!dirty && !((shimmer || flying) && since >= 1000 / (o.fps || 30) - 2) && !(o.place && since > 20000)) return;
       var s = o.place ? Sky.merge(scene, Sky.sceneAt(new Date(), o.place.latitude, o.place.longitude)) : scene;
-      var U = Sky.frame(Sky.merge(s, { time: calm ? 0 : now / 1000, pixelScale: scale }), canvas.width, canvas.height, 0);
+      var U = Sky.frame(Sky.merge(s, { time: calm ? 0 : clock(s, canvas.width, canvas.height, now / 1000), pixelScale: scale }), canvas.width, canvas.height, 0);
       flying = !calm && !!U.birds && U.birds.live;
       view.draw(U);
       shimmer = !calm && !!U.stars && U.stars.live; dirty = false; last = now;

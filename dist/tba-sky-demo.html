@@ -199,7 +199,7 @@ input[type="range"]:not(.scrub)::-moz-range-thumb { width: 14px; height: 14px; b
     <section>
       <h2>Birds</h2>
       <label class="check" for="birds-on"><input id="birds-on" type="checkbox"> A flock of birds</label>
-      <div class="row"><label for="birds">How many</label><input id="birds" type="range" min="5" max="150" step="5"><span class="val" id="birds-v"></span></div>
+      <div class="row"><label for="birds">How many</label><input id="birds" type="range" min="0" max="13" step="1"><span class="val" id="birds-v"></span></div>
       <div class="row"><label for="birdSize">How near</label><input id="birdSize" type="range" min="0.5" max="3" step="0.05"><span class="val" id="birdSize-v"></span></div>
       <div class="row"><label for="birdActivity">How lively</label><input id="birdActivity" type="range" min="0" max="1" step="0.01"><span class="val" id="birdActivity-v"></span></div>
       <p class="note" id="birds-note"></p>
@@ -398,9 +398,9 @@ input[type="range"]:not(.scrub)::-moz-range-thumb { width: 14px; height: 14px; b
     mesopic: 1,                     // in dim light the eye loses colour and shifts to blue (Purkinje): 1 = on, 0 = camera-like
     grain: 0,                       // film grain, 0..0.1 of full scale
     dither: 1,                      // 1 = break up banding with noise of one 8-bit step
-    birds: 0,                       // a flock of birds: how many. 0 = none, and nothing is worked out or drawn for them
-    birdSize: 1,                    // how near they are: 1 = far away and small, 2 = twice as near (larger, wider apart, quicker across the frame)
-    birdActivity: 0.4,              // how lively: 0 = a slow glide in wide arcs, 1 = a quick wheeling flock that keeps beating its wings
+    birds: 0,                       // a flock of birds: how many, up to 2,000. 0 = none, and nothing is worked out or drawn for them. A few dozen read as birds, hundreds as one body
+    birdSize: 1,                    // how near they are: 1 = far away and small, more = nearer (larger, wider apart, quicker across the frame), as far as the frame has room for the flock
+    birdActivity: 0.4,              // how lively: 0 = a slow, calm body that mostly glides, 1 = a quick one that ripples, swings wider through its turns and keeps beating its wings
     birdSeed: 1,                    // which flock: another whole number gives other birds on another path
     stars: 0.7,                     // how deep the night's stars go: 0 = none, 1 = everything the eye could see on a dark night
     twinkle: 0.6,                   // how much they shimmer: 0 = still, 1 = as on an ordinary clear night
@@ -955,21 +955,39 @@ input[type="range"]:not(.scrub)::-moz-range-thumb { width: 14px; height: 14px; b
   /* ---------- the birds ----------
      A flock over the sky: the last layer, off by default. Nothing here runs while look.birds is 0.
 
-     It is a flocking simulation of the kind Craig Reynolds described in 1987 ("boids"). Every bird steers by the
-     birds near it, with three rules: keep apart, fly the same way, stay together. On top of those the flock follows
-     a point that wanders slowly through the sky part of the frame, each bird has small gusts of its own, they turn
-     back gently from the frame's edges and from the horizon, and they prefer level flight. A bird that falls behind
-     hurries, and one that has lost the flock turns harder to come back.
+     The flock is flown as one body of particles: a stream that pours along a track, the way a murmuration moves, or
+     a school of fish. Three things make it.
+
+     The track (flockPath) is a closed curve through the sky part of the frame, flown once a round: figures of eight
+     where the round is long enough and the frame has the room, so that the flock turns both ways, and wheels where
+     not. Every bird has a place along the stream, the point of the track nearest to it, and steers by the track
+     there. So the head of the stream is in a turn that its tail has yet to reach, and the body bends through it.
+
+     The birds make the stream a body (flockStep). Each goes by the birds near it, as in the flocking simulation
+     Craig Reynolds described in 1987 ("boids"): keep apart, fly the same way. And each goes by how crowded it is:
+     where the birds are closer than they like they press apart, and where they are sparser they draw together, as a
+     liquid does. So the flock can be squeezed and stretched, and holds together. A wave runs down the stream from
+     head to tail, each bird has small gusts of its own, they turn back from the frame's edges and from the horizon,
+     and they prefer level flight. A bird behind the middle of the stream flies faster and one ahead of it slower,
+     so the stream keeps its length, and a bird that has lost the flock turns harder to come back.
+
+     Every pull is measured in the flock's own time and force: how fast its heading swings in its tightest turn, and
+     how hard that turn is. So a flock of forty and one of two thousand, a slow one and a fast one, fly the same
+     flight. And the flock is laid out (flockMake) no larger than lets the frame hold a track it can follow as one
+     body: led through a turn tighter than about one and a half half-widths of its stream, a flock comes apart.
+     That sets how much of the frame a flock can take up, and a flock of more birds is one of smaller birds. Birds
+     asked for larger than that are drawn larger, up to twice, in a flock that is laid out no larger.
 
      They fly in a space of their own in front of a camera of their own (flockFrame): the unit is the frame's shorter
      side, far birds are smaller and paler, a level circle is seen as a flat ellipse, and each bird is seen from the
      side it shows. A bird is drawn as five soft strokes: a body, and two wings of two parts each, as wide as a wing
-     seen from there is. The frame has to hold the flock beside the narrowest wheel it flies; a flock of birds too
-     large for that is laid out as large as the frame allows, and its birds are drawn larger in it (flockMake).
+     seen from there is.
 
      The same picture for the same moment, whoever asks and however often. The flock is not moved by the pictures
-     that are drawn. Its state is stepped in fixed steps (about thirty a second) from a fixed start, and a moment
-     between two steps is their mix: flockAt(). So a still of time T is frame T of a video, at any frame rate.
+     that are drawn. Its state is stepped in fixed steps (about fifteen a second) from a fixed start, and a moment
+     between two steps is their mix: flockAt(). So a still of time T is frame T of a video, at any frame rate. The
+     birds near a bird are found by sorting all of them into cells, in an order that their positions alone decide,
+     so the sums come out the same in every engine and the cost grows with the number of birds, not its square.
 
      What that costs. The flock's motion is a round of fixed length: the scene's timeLoop when it has one (a long one
      is cut into equal rounds), BIRD_ROUND seconds otherwise. The time asked for is taken within the round, so a
@@ -977,28 +995,37 @@ input[type="range"]:not(.scrub)::-moz-range-thumb { width: 14px; height: 14px; b
      clock that runs on costs one step a step.
 
      How a round closes. A flock does not come back to where it was, so two things are done. What drives it repeats
-     with the round: the wandering point's path, each bird's gusts, its wing beats. And over the last stretch of the
-     round (a fifth of it, 20 to 48 seconds; all of a shorter one) each bird is eased from where this round has taken
-     it to where it was at the same moment of the lead-in to the round. Position and heading meet exactly: the frame
-     after the last is the first. That easing is a correction laid over the simulation: while it lasts a bird's path
-     is a blend of two flights, and the rule that keeps birds apart is not enforced on the blend.
+     with the round: the track, the wave, each bird's gusts, its wing beats. And over the last stretch of the round
+     (a fifth of it, 6 to 12 seconds; all of a shorter one) the flock is eased into the flock that began the round:
+     the one flown in the lead-in to it. The birds of a body that flows change places, so a bird is not eased to its
+     own old place, which would draw the whole flock through itself. Each bird is paired (flockPairs) with the bird
+     of the lead-in flight nearest to it, one to one, and eased to that bird's place, size and wing beat. Position
+     and heading meet exactly: the frame after the last is the first. That easing is a correction laid over the
+     simulation: while it lasts a bird's path is a blend of two flights, and the rule that keeps birds apart is not
+     enforced on the blend, so for those seconds the spacing is less even.
 
      birds(U) -> { count, data, clip, live }, or null when there is nothing to draw. BIRD.numbers numbers a bird: seven
      points (x, y in pixels: left wing tip, left wrist, shoulders, right wrist, right wing tip, tail, head), six
      half-widths in pixels (the five wing points, the body), then r, g, b (display sRGB 0..1) and alpha.
      birdCover() says how much of a pixel a bird covers; birdsOnto() draws them into RGBA bytes, as the GPU does. */
-  var BIRD_MOST = 400;         // more birds than this are not flown
+  var BIRD_MOST = 2000;        // more birds than this are not flown
   var BIRD_SPAN = 0.016;       // a wingspan at birdSize 1, in the flock's unit (the frame's shorter side), at the middle distance
   var BIRD_ROUND = 240;        // seconds: the length of the flock's round when the scene has no loop
-  var BIRD_EASE = [20, 48];    // seconds at the end of a round over which each bird is eased back to where the round began: a fifth of the round, within these
+  var BIRD_EASE = [6, 12];     // seconds at the end of a round over which the flock is eased into the one that began the round: a fifth of the round, within these
   var BIRD_SHORT = 4;          // seconds: a loop shorter than this is not flown as a loop
-  var BIRD_LEAD = 10;          // seconds the flock flies before the lead-in to a round begins, to settle
-  var BIRD_HZ = 30;            // steps a second (about: a round is a whole number of steps)
-  var BIRD_KEEP = 300;         // steps between the states that are kept to start again from
+  var BIRD_LEAD = [8, 6, 15];  // how long the flock flies before the lead-in to a round begins, to settle: so many of its own measure of time, within so many seconds
+  var BIRD_HZ = 15;            // steps a second (about: a round is a whole number of steps). A moment between two steps is their mix.
+  var BIRD_KEEP = 150;         // steps between the states that are kept to start again from
+  var BIRD_HELD = 4000;        // the flocks flown lately are kept, with their states: up to this many birds in all
   var BIRD_FAR = 1.5;          // the camera: how far the middle of the flock's range is, in units
   var BIRD_DEEP = 0.42;        // ... and how far that range reaches to either side of the middle, towards and away
-  var BIRD_WHEEL = 16;         // the narrowest wheel the flock flies, in wingspans across
-  var BIRD_FLAT = 0.5;         // a flock is about this much as tall as it is wide
+  var BIRD_ROOM = 2.4;         // the room a bird keeps from the birds next to it, in wingspans, about
+  var BIRD_WIDE = 3.75;        // a flock wider than this to either side of its middle, in wingspans, is a far one: its birds are smaller
+  var BIRD_TURN = 1.7;         // the turns the flock is led through are laid out for this radius, in half-widths of its stream; none it is let fly is tighter than 0.88 of it
+  var BIRD_EIGHT = 0.5;        // a figure of eight is this much as wide as it is long: two rounds side by side
+  var BIRD_PACE = [1.65, 1.5]; // a round whose length no whole number of eights makes is flown on fewer of them, slower, or on more, faster: no more than so many times the one or the other, or on wheels
+  var BIRD_CELLS = 65536;      // the cells the birds are sorted into to find the ones near each: no more than this
+  var BIRD_ROUND_CELLS = [0, 0, 0, 1, 0, 0, -1, 1, 0, 0, 1, 0, 1, 1, 0, -1, -1, 1, 0, -1, 1, 1, -1, 1, -1, 0, 1, 0, 0, 1, 1, 0, 1, -1, 1, 1, 0, 1, 1, 1, 1, 1];      // a cell and half of the cells round it: every pair of cells once
   var BIRD_SHAPES = [1.0265, 1.075]; // the shapes of room a flock is given, longer side over shorter: 1, then this, then each this much longer. The usual formats (4:5, 9:16, 16:9, phone screens, 4:3, 3:2, 16:10, 2:1) are one in a hundred or more from a step
   var BIRD_SEED = 20261221;
   var BIRD_TONE = 0.05;        // a bird's own light against the sky's behind it: a dark shape, not a black one
@@ -1045,41 +1072,64 @@ input[type="range"]:not(.scrub)::-moz-range-thumb { width: 14px; height: 14px; b
   }
   function birdCos(x) { return birdSin(x + 1.5707963267948966); }
 
-  /* The path of the point the flock follows: a closed curve, flown once a round at an even speed.
-     It is made of wheels in the level plane, all turned the same way: each a little wider or narrower than the
-     last, round a middle that drifts slowly through the room the flock has, with slow climbs and descents. Every
-     part of it is a whole number of turns in a round. The wheels' size is set so that the path is as long as the
-     flock flies in a round; if the room is too small for that, the point flies slower. */
+  /* The track of the point the flock follows: a closed curve, flown once a round at an even speed.
+     It is made of figures of eight in the level plane, so the flock turns one way and then the other: each a little
+     longer or shorter than the last, its long axis swinging as far as the room lets it, one half flown higher than
+     the other, its middle drifting slowly through the room the flock has, with slow climbs and descents. A round too
+     short for an eight is flown as wheels, all turned the same way. Every part of the track is a whole number of
+     turns in a round. Its size is set so that it is as long as the flock flies in a round; if the room is too small
+     for that, the point flies slower. */
   function flockPath(S, rnd, want) {
-    var TAU = 2 * Math.PI, m = S.wheels, B = S.box, far = S.far, i;
-    var way = rnd() < 0.5 ? -1 : 1, ph = [], egg = 0.85 + 0.15 * rnd(), ru = 0, rv = 0, du = 0, dv = 0;
-    var across = S.dome ? B.wide : Math.min(B.wide, B.deep), vAll = S.dome ? B.wide : B.deep;
-    for (i = 0; i < 12; i++) ph.push(TAU * rnd());
-    /* the climbs and descents: one or two a round, no steeper than one in four, so a short round has little of them */
-    var tall = S.dome ? B.deep : B.high, hs = Math.min(1, S.cruise * S.L / 4 / (TAU * tall * 1.5)), h0 = (1 - hs) * (1.4 * rnd() - 0.7);
-    /* out: x, y, z. u and v are the wheel, in the level plane, and h the height, each within -1..1 of the room the
-       flock has; the room is measured as the camera sees it, so it is wider where it is farther away. The wheel
-       is as round as the room lets it be, and its middle drifts along whatever room is left over. */
+    var TAU = 2 * Math.PI, m = S.wheels, eight = S.eights, B = S.box, far = S.far, i;
+    var way = rnd() < 0.5 ? -1 : 1, ph = [], egg = 0.85 + 0.15 * rnd(), lift = 1.4 * rnd() - 0.7, tip = (rnd() < 0.5 ? -1 : 1) * (0.5 + 0.5 * rnd());
+    for (i = 0; i < 13; i++) ph.push(TAU * rnd());
+    var uAll = B.wide, vAll = S.dome ? B.wide : B.deep, tall = S.dome ? B.deep : B.high, lie = uAll >= vAll ? 0 : Math.PI / 2;
+    var full = eight ? Math.min(Math.max(uAll, vAll), Math.min(uAll, vAll) / BIRD_EIGHT) : Math.min(uAll, vAll);
+    var size = 0, swing = 0, du = 0, dv = 0, hs = 0, ht = 0, h0 = 0, slow = clamp((m - 1) / 5, 0, 1);      // what changes from one figure to the next changes slowly: with few figures in a round, little
+    /* out: x, y, z. u and v are the figure, in the level plane, and h the height, each within -1..1 of the room the
+       flock has; the room is measured as the camera sees it, so it is wider where it is farther away. */
     function at(theta, out) {
-      var r = 1 + (m > 1 ? 0.12 * birdSin(theta + ph[0]) + 0.06 * birdSin(2 * theta + ph[1]) : 0.07 * birdSin(theta + ph[0])), w = m * theta + ph[2];
-      var u = du * (0.7 * birdSin(theta + ph[3]) + 0.3 * birdSin(2 * theta + ph[4])) + ru * r * birdSin(w);
-      var v = dv * (0.7 * birdSin(theta + ph[5]) + 0.3 * birdSin(2 * theta + ph[6])) + rv * r * egg * way * birdCos(w);
-      var h = h0 + hs * (0.6 * birdSin(theta + ph[7]) + 0.3 * birdSin(2 * theta + ph[8]) + 0.1 * birdSin(3 * theta + ph[9]));
+      var w = m * theta + ph[2], r = 1 + (eight ? slow * (0.055 * birdSin(theta + ph[0]) + 0.03 * birdSin(2 * theta + ph[1])) : m > 1 ? 0.12 * birdSin(theta + ph[0]) + 0.06 * birdSin(2 * theta + ph[1]) : 0.07 * birdSin(theta + ph[0]));
+      var e1 = birdSin(w), e2 = egg * way * birdCos(w);
+      if (eight) { e2 = BIRD_EIGHT * birdSin(2 * w); e1 *= Math.sqrt((e1 * e1 + 0.0625) / 1.0625); }      // two rounds side by side, joined by a short straight: each half is nearly a circle
+      var turn = lie + (eight ? swing * (0.7 * birdSin(theta + ph[10]) + 0.3 * birdSin(2 * theta + ph[11])) : 0), c = birdCos(turn), s = birdSin(turn);
+      var u = du * (0.7 * birdSin(theta + ph[3]) + 0.3 * birdSin(2 * theta + ph[4])) + size * r * (e1 * c - e2 * s) / uAll;
+      var v = dv * (0.7 * birdSin(theta + ph[5]) + 0.3 * birdSin(2 * theta + ph[6])) + size * r * (e1 * s + e2 * c) / vAll;
+      var h = h0 + hs * (0.6 * birdSin(theta + ph[7]) + 0.3 * birdSin(2 * theta + ph[8]) + 0.1 * birdSin(3 * theta + ph[9])) + ht * birdSin(w + ph[12]);
       if (S.dome) { out[2] = far + B.deep * h; out[0] = B.wide * u * out[2] / far; out[1] = B.wide * v * out[2] / far; }
-      else { out[1] = far + B.deep * v; out[0] = B.wide * u * out[1] / far; out[2] = (B.mid + B.high * h) * out[1] / far; }
+      else { out[1] = far + B.deep * v; out[0] = B.wide * u * out[1] / far; out[2] = (B.mid + B.high * h) * (1 + B.slope * (out[1] / far - 1)); }
     }
-    var M = 128 * (m + 1), cum = new Float64Array(M + 1), pts = new Float64Array((M + 1) * 3), p = [0, 0, 0], size = 0.5;
+    var M = (eight ? 256 : 128) * (m + 1), cum = new Float64Array(M + 1), pts = new Float64Array((M + 1) * 3), p = [0, 0, 0];
     function measure(s) {
-      var len = 0, j;
-      size = s; ru = s * across / B.wide; rv = s * across / vAll;
-      du = m > 1 ? Math.min(1 - 1.18 * ru, 0.3 * m * ru) : 0; dv = m > 1 ? Math.min(1 - 1.18 * rv, 0.3 * m * rv) : 0;      // a single wheel stays where it is
+      var len = 0, j, k, eu = 1.18 * s * full / uAll, ev = 1.18 * s * full / vAll;
+      size = s * full; swing = 0;
+      if (eight) {                              // how far the eight's long axis may swing from the long way of the room and still fit
+        for (k = 0; k <= 12; k++) {
+          var c = Math.abs(birdCos(lie + k * 0.1)), q = Math.abs(birdSin(lie + k * 0.1)), xu = 1.1 * size * (c + BIRD_EIGHT * q) / uAll, xv = 1.1 * size * (q + BIRD_EIGHT * c) / vAll;
+          if (k && (xu > 1 || xv > 1)) break;
+          swing = k * 0.1; if (!k || xu > eu) eu = xu; if (!k || xv > ev) ev = xv;
+        }
+        swing *= slow;
+      }
+      du = m > 1 ? Math.max(0, Math.min(1 - eu, 0.3 * m * eu)) : 0; dv = m > 1 ? Math.max(0, Math.min(1 - ev, 0.3 * m * ev)) : 0;      // a single figure stays where it is
+      if (eight) { du *= slow; dv *= slow; }
+      /* the heights: one half of an eight above the other, no steeper than about one in four, and the slow climbs
+         and descents of the whole round, one or two of them, so a short round has little of either */
+      ht = eight ? tip * Math.min(0.4, 0.25 * size / tall) : 0;
+      hs = Math.min(1 - Math.abs(ht), S.cruise * S.L / 4 / (TAU * tall * 1.5)); h0 = (1 - hs - Math.abs(ht)) * lift;
       for (j = 0; j <= M; j++) {
         at(TAU * j / M, p); pts[j * 3] = p[0]; pts[j * 3 + 1] = p[1]; pts[j * 3 + 2] = p[2];
         if (j) { len += Math.sqrt((p[0] - pts[j * 3 - 3]) * (p[0] - pts[j * 3 - 3]) + (p[1] - pts[j * 3 - 2]) * (p[1] - pts[j * 3 - 2]) + (p[2] - pts[j * 3 - 1]) * (p[2] - pts[j * 3 - 1])); cum[j] = len; }
       }
       return len;
     }
-    var lo = 0.06, hi = 0.74;
+    var lo = 0.06, hi = eight ? 0.88 : 0.74;
+    if (eight && slow > 0) {                    // several eights in a round: a little smaller where that gives their long axis room to swing, so that no two are flown the same way
+      for (var less = hi; less >= 0.8 * hi; less -= 0.01) {
+        for (i = 0; i <= 6; i++) { var sc = Math.abs(birdCos(lie + i * 0.1)), sq = Math.abs(birdSin(lie + i * 0.1)); if (1.1 * less * full * (sc + BIRD_EIGHT * sq) > uAll || 1.1 * less * full * (sq + BIRD_EIGHT * sc) > vAll) break; }
+        if (i > 6) { hi = less; break; }
+      }
+    }
     if (measure(hi) > want) { for (i = 0; i < 20; i++) { var mid = (lo + hi) / 2; if (measure(mid) > want) hi = mid; else lo = mid; } }
     else lo = hi;
     var length = measure(lo), bend = 0;
@@ -1091,8 +1141,8 @@ input[type="range"]:not(.scrub)::-moz-range-thumb { width: 14px; height: 14px; b
       if (turn > bend) bend = turn;
     }
     return {
-      length: length, size: size, bend: bend,
-      /* where the point is at time t, and its velocity: out = x, y, z, vx, vy, vz. Between two of the path's points
+      length: length, size: size, bend: bend, swing: swing,
+      /* where the point is at time t, and its velocity: out = x, y, z, vx, vy, vz. Between two of the track's points
          it flies straight; they are close enough for that never to show. */
       at: function (t, L, out) {
         var u = t / L, s = (u - Math.floor(u)) * length, a = 0, b = M, speed = length / L;
@@ -1113,85 +1163,158 @@ input[type="range"]:not(.scrub)::-moz-range-thumb { width: 14px; height: 14px; b
   /* A flock: everything that is fixed for one shape of frame, one set of settings and one length of round. */
   function flockMake(dome, A, B, n, near, act, seed, L) {
     var TAU = 2 * Math.PI, rnd = birdRandom(Math.imul(seed | 0, 0x9E3779B1) ^ BIRD_SEED), i, j;
-    /* how far the flock reaches from its middle, in wingspans, about (the cube root of the number, by Newton) */
+    /* The flock is a stream: longer than it is wide and wider than it is tall. Its half-width, half-length and
+       half-height in wingspans, for the room its birds keep (the cube root of their number, by Newton) */
     var root = Math.sqrt(Math.sqrt(n)) || 1;
     for (i = 0; i < 40; i++) root = (2 * root + n / (root * root)) / 3;
-    var spans = (1.7 * root + 1.5) * (1 + 0.35 * act);
-    /* The flock's own measure, a wingspan: as large as asked for, but no larger than lets the frame hold the flock
-       beside the narrowest wheel it flies, across and in depth. Without that room a flock can only mill on the spot.
-       Birds asked for larger than that are drawn larger, up to twice, in a flock that is laid out no larger. */
-    var depth = (dome ? 0.6 : 0.75) * BIRD_DEEP, nearest = BIRD_FAR - depth, side = A / 2 - 0.04;
-    var room = Math.min(side / (BIRD_WHEEL / 2 + flockSeen(side, spans, dome ? BIRD_FLAT * spans : spans, nearest)), depth / (BIRD_WHEEL / 2));
-    var asked = BIRD_SPAN * near, span = Math.min(asked, room);
+    var keep = BIRD_ROOM, wide = keep * (0.5 * root + 0.3), long = keep * (1 * root + 0.6), high = keep * (0.3 * root + 0.3);
+    /* The flock's own measure, a wingspan: as large as asked for, but no larger than lets the frame hold the stream
+       beside the tightest turn it is led through, across and in depth. Without that room a flock can only mill on
+       the spot. A large flock is a far one: past BIRD_WIDE wingspans of half-width its birds are smaller, so that it
+       keeps its place in the frame. Birds asked for larger than the frame allows are drawn larger, up to twice, in
+       a flock that is laid out no larger. */
+    var depth = (dome ? 0.6 : 0.75) * BIRD_DEEP, nearest = BIRD_FAR - depth, side = A / 2 - 0.04, tight = BIRD_TURN;
+    var room = Math.min(side / (tight * wide + flockSeen(side, 1.4 * wide, 1.4 * (dome ? high : wide), nearest)), depth / (tight * wide));
+    var asked = BIRD_SPAN * near * Math.min(1, BIRD_WIDE / wide);
     var K = Math.max(8, Math.round(L * BIRD_HZ)), dt = L / K, KF = Math.min(K, Math.max(1, Math.round(clamp(L / 5, BIRD_EASE[0], BIRD_EASE[1]) / dt)));
-    var S = { dome: dome, A: A, B: B, n: n, L: L, K: K, dt: dt, KF: KF, k0: -(KF + Math.round(BIRD_LEAD / dt)), span: span, drawn: Math.min(asked / span, 2), far: BIRD_FAR, deep: BIRD_DEEP };
-    /* how they fly, in wingspans and seconds */
-    S.near = 6 * span;                          // a bird goes by the birds within this distance ...
-    S.apart = 2.6 * span;                       // ... and keeps about this far from each of them (each bird has its own measure of it)
-    S.push = 7 * span;                          // how hard two birds that touch push apart, units a second squared
-    S.together = 0.05; S.same = 0.45;           // towards the middle of the birds near it; towards their heading
-    S.follow = 0.11; S.followSame = 0.4;        // towards the wandering point; towards its heading
-    S.followLevel = 5;                          // the pull towards the point's height is this much stronger: a flock is wider than it is tall
-    S.gust = (0.55 + 0.9 * act) * span;
-    S.level = 1.2; S.pace = 1.6;                // how fast climbing and sinking die away; how fast a bird returns to its own speed
-    S.margin = Math.max(4 * span, 0.05);        // how near an edge of the frame a bird starts to turn back
-    S.g = 10 * span;                            // the pull of the Earth, which sets how far a turn banks a bird
-    var reach = span * spans, far = S.far, deep = S.deep;
-    S.followFar = 0.8 * reach;                  // a bird farther from the wandering point than this is left behind, and hurries
-    S.lost = 1.2 * reach; S.lostBy = 2 * reach; // from the first it is losing the flock (four bird-moments in a thousand), by the second it has: it comes back harder
-    /* the room the wandering point has, as the camera sees it: `wide` to either side of the middle (the disc: from
-       its middle), from `mid - high` to `mid + high` above the horizon, `deep` towards and away. It is the frame's
-       sky, less what the flock is seen to take up round the point (flockSeen): so the whole flock stays inside the
-       edges by where it is led, and the edges themselves seldom have to turn a bird back. */
-    var flat = BIRD_FLAT * reach;
-    if (!dome) {
-      var low = 0.14 * B, top = B - 0.06, lowest = low + flockSeen(low, flat, reach, nearest), highest = top - flockSeen(top, flat, reach, nearest);
-      if (highest < lowest) lowest = highest = (lowest + highest) / 2;
-      S.box = { wide: Math.max(0.03, side - flockSeen(side, reach, reach, nearest)), mid: (lowest + highest) / 2, high: (highest - lowest) / 2, deep: depth };
-      S.floor = 0.06 * B;
-    } else S.box = { wide: Math.max(0.03, side - flockSeen(side, reach, flat, nearest)), deep: depth };
-    /* the wandering point: how many wheels a round, how fast. A short round cannot be flown calmly: a closed path
-       turns right round at least once, so the flock flies a wheel of at least BIRD_WHEEL spans across, faster.
-       Where the room has no wheel that wide, it flies the one wheel the room has, at the pace that takes: more
-       wheels in a round that short would only be narrower, and flown harder. */
-    var speed = (3.2 + 3.2 * act) * span, wheel = mix(30, 13, act);
-    var want = Math.max(speed * L, Math.PI * BIRD_WHEEL * span), rnd0 = rnd.state();
-    S.cruise = want / L;
-    S.wheels = Math.max(1, Math.round(L / wheel));
-    for (;;) {                                  // where the room is too small for wheels that wide, more of them
-      rnd.state(rnd0); S.path = flockPath(S, rnd, want);
-      if (S.path.length >= 0.93 * want || S.wheels >= 3 * L / wheel + 2 || want > speed * L) break;
-      S.wheels++;
+    var S = { dome: dome, A: A, B: B, n: n, L: L, K: K, dt: dt, KF: KF, far: BIRD_FAR, deep: BIRD_DEEP };
+    var rnd0 = rnd.state(), wheel = mix(30, 13, act);
+    function ok(p) { return p.bend * tight * S.wide <= 1 / 0.88; }             // no turn on it tighter than the flock can follow as one body
+    /* The flock laid out for a wingspan of `span`: its measures, how it flies, the room it has and its track.
+       Says whether the frame has room for a track it can fly. */
+    function lay(span) {
+      S.span = span; S.wide = wide * span; S.long = long * span; S.tall = high * span;
+      var gap = keep * span, speed = (0.9 + 1.2 * act) * S.wide;      // how fast the flock flies, where the round leaves it the choice
+      /* the room the wandering point has, as the camera sees it: `wide` to either side of the middle (the disc: from
+         its middle), from `mid - high` to `mid + high` above the horizon, `deep` towards and away. It is the frame's
+         sky, less what the stream is seen to take up beside its track (flockSeen): so the whole flock stays inside the
+         edges by where it is led, and the edges themselves seldom have to turn a bird back. */
+      var out = 1.4 * S.wide, up = 1.4 * S.tall;
+      if (!dome) {
+        var low = 0.14 * B, top = B - 0.06, lowest = low + flockSeen(low, up, out, nearest), highest = top - flockSeen(top, up, out, nearest);
+        if (highest < lowest) lowest = highest = (lowest + highest) / 2;
+        /* The track is level where the sky part of the frame is tall enough for that: a flock that comes nearer is
+           then seen higher and one that goes away sinks towards the horizon, as they are. Where it is not, the
+           track rises towards the camera's line of sight as it goes away, by the least share (slope) that fits. */
+        var c = (lowest + highest) / 2, half = (highest - lowest) / 2, reachD = depth / BIRD_FAR, slope = 0, hn, hf;
+        for (;;) { hn = (c + half) * (1 - reachD) / (1 - slope * reachD); hf = (c - half) * (1 + reachD) / (1 + slope * reachD); if (hn - hf >= 0.5 * half || slope >= 1) break; slope = Math.min(1, slope + 0.05); }
+        S.box = { wide: Math.max(0.03, side - flockSeen(side, out, out, nearest)), mid: (hn + hf) / 2, high: Math.max(0, hn - hf) / 2, slope: slope, deep: depth };
+        S.floor = 0.06 * B;
+      } else S.box = { wide: Math.max(0.03, side - flockSeen(side, out, up, nearest)), deep: depth };
+      /* The track: figures of eight where a round is long enough and the room wide enough for one whose halves the
+         flock can follow, wheels otherwise. */
+      var uAll = S.box.wide, vAll = dome ? S.box.wide : S.box.deep, fits = 0.88 * Math.min(Math.max(uAll, vAll), Math.min(uAll, vAll) / BIRD_EIGHT), least = tight * S.wide / 0.46;
+      var want = speed * L, path = null, tries;
+      S.cruise = want / L;
+      if (fits >= 0.88 * least) {
+        /* As many eights as make the round's length at that speed, each as large as the room has. Where no whole
+           number of them does (one more, and their turns are too tight for the flock), the round is flown on the
+           fewer, a little slower, or on one more of the smallest the flock can follow, a little faster: whichever
+           is nearer its speed. Where neither is within reach of it, wheels. */
+        var was = null, more = null, count, grow;
+        S.eights = true;
+        for (S.wheels = 1; ; S.wheels++) {
+          rnd.state(rnd0); path = flockPath(S, rnd, want);
+          if (path.length >= 0.93 * want || S.wheels >= want / (6.1 * 0.5 * least) + 2) break;
+          was = path;
+        }
+        if (!ok(path) || path.length < 0.93 * want) {
+          count = S.wheels;
+          if (was && !ok(was)) was = null;
+          for (tries = 1, grow = 1; tries <= 8 && !more; tries++) {
+            grow *= 1.06; S.cruise = want * grow / L; rnd.state(rnd0); path = flockPath(S, rnd, S.cruise * L);
+            if (ok(path)) more = path; else if (path.length < 0.93 * S.cruise * L) break;
+          }
+          var slower = was ? want / was.length : 1e9, faster = more ? more.length / want : 1e9;
+          if (slower <= faster && slower <= BIRD_PACE[0]) { path = was; S.wheels = count - 1; S.cruise = want / L; }
+          else if (faster < slower && faster <= BIRD_PACE[1]) { path = more; S.wheels = count; }
+          else { path = null; S.cruise = want / L; }
+        }
+      }
+      if (!path) {
+        /* Wheels: so many seconds each, or more of them where the room is too small for wheels that wide. Where
+           they come out too tight for the flock, it flies the same number of larger ones, faster: a short round
+           cannot be flown calmly, because a closed track turns right round at least once. And where the room has
+           none large enough, the flock itself is too large for the frame: it is laid out smaller. */
+        S.eights = false; S.cruise = want / L;
+        for (S.wheels = Math.max(1, Math.round(L / wheel)); ; S.wheels++) {
+          rnd.state(rnd0); path = flockPath(S, rnd, want);
+          if (path.length >= 0.93 * want || S.wheels >= 3 * L / wheel + 2) break;
+        }
+        for (tries = 0; tries < 60 && !ok(path) && path.length >= 0.93 * want; tries++) {
+          want *= 1.05; S.cruise = want / L; rnd.state(rnd0); path = flockPath(S, rnd, want);
+        }
+      }
+      S.path = path; S.speed = path.length / L;
+      /* How it flies, from the speed it has: the flock's own measures of time and of force are how fast its heading
+         swings in the tightest turn (rate, a second) and how hard that turn is (hard, units a second squared).
+         Every pull below is so much of the one or the other, so a flock of any size, at any speed, flies the same
+         flight: only larger or smaller, faster or slower. */
+      speed = S.speed;
+      var rate = speed / (0.88 * tight * S.wide), hard = speed * rate;
+      S.near = 2 * gap;                             // a bird goes by the birds within this distance, the nearer the more ...
+      S.apart = 0.87 * gap;                         // ... and keeps about this far from each of them (each bird has its own measure of it)
+      S.push = 0.25 * speed * speed / S.apart;      // how hard two birds that touch push apart
+      S.same = 3.5 * rate;                          // towards the heading of the birds near it
+      S.full = 11;                                  // as many birds near it as this (the nearer ones counting more) and a bird has the room it wants ...
+      S.press = 0.3 * hard;                         // ... with more it is pressed away from each of them, this hard; with fewer it is drawn to them,
+      S.draw = 0.35;                                // no harder than this share of it: the flock is a body that can be squeezed and stretched, and holds together
+      S.follow = 1.4 * rate;                        // towards the heading of the track where the bird is
+      S.hold = 3.6 * rate * rate; S.free = 0.75;    // back towards the track, from this share of the stream's half-width outwards
+      S.lost = 1.8; S.lostBy = 3;                   // so many half-widths out a bird is losing the flock, by the second it has: it comes back harder
+      S.gust = 0.1 * (0.4 + 0.6 * act) * hard;      // each bird's own unrest
+      S.level = 2.1 * rate; S.pace = 2.8 * rate;    // how fast climbing and sinking die away; how fast a bird returns to its own speed
+      S.margin = Math.max(4 * span, 0.05);          // how near an edge of the frame a bird starts to turn back
+      S.g = 1.6 * hard;                             // the pull of the Earth, which sets how far a turn banks a bird
+      S.most = 1.8 * hard;                          // no harder a turn of its own than a bird makes ...
+      S.wall = 2.5 * S.most;                        // ... but this hard back from an edge of the frame, at the edge itself
+      S.gather = 0.2;                               // a bird flies this much faster for each half-length of the stream it is behind the stream's middle, and as much slower ahead of it: the stream keeps its length
+      S.ahead = mix(0.45, 0.4, act);                // how much of a turn of the track a bird makes at once; the rest it makes as it is carried wide and comes back. A lively flock swings a little wider: much wider, and it enters the next turn so far to its inside that birds cut across it
+      S.roll = 1.2 / hard;                          // the stream is flat, and rolls into a turn as its birds bank: so far for a turn as hard as the tightest
+      S.wave = (0.4 + 0.8 * act) * hard;            // a wave that runs down the stream from its head to its tail, sideways and up and down
+      S.rate = rate;
+      return ok(path);
     }
-    S.speed = S.path.length / L;
-    S.most = (2.6 + 3.4 * act) * span;         // no harder a turn of its own than a bird makes ...
-    S.wall = 2.5 * S.most;                     // ... but this hard back from an edge of the frame, at the edge itself
+    var span = Math.min(asked, room);
+    for (i = 0; i < 24 && !lay(span); i++) span *= 0.93;
+    S.drawn = Math.min(asked / S.span, 2); S.fits = i < 24;
+    S.k0 = -(KF + Math.round(clamp(BIRD_LEAD[0] / S.rate, BIRD_LEAD[1], BIRD_LEAD[2]) / dt));        // the step the flight starts at
+    /* the track is read at BIRD_LAGS moments: so many seconds ahead of the point and behind it. The stream reaches
+       S.lagT seconds of flight to either side of the point. */
+    S.lagT = S.long / S.speed; S.lagEach = 0.3 * S.wide / S.speed; S.lagOver = 0.35 * S.wide / S.speed;
+    S.lagLead = Math.ceil(0.8 * S.lagT / S.lagEach) + 1; S.lags = S.lagLead + Math.ceil(3.6 * S.lagT / S.lagEach) + 2;
+    S.track = new Float64Array(S.lags * 9); S.cost = new Float64Array(S.lags);
+    function whole(hz) { return TAU * Math.max(1, Math.round(hz * L)) / L; }
+    /* the wave down the stream: so many turns a round */
+    S.waveRate = [whole(0.365 * S.rate), whole(0.365 * S.rate * 1.62)]; S.waveTurn = [1.6, 2.24]; S.waveAt = [TAU * rnd(), TAU * rnd()];
     /* each bird: its size, its own speed, how much room it wants, how keenly it follows, its gusts, its wing beat,
        when it beats and when it glides. Every rate is a whole number of turns in a round. */
     S.size = new Float64Array(n); S.fast = new Float64Array(n); S.room = new Float64Array(n); S.keen = new Float64Array(n);
     S.gustRate = new Float64Array(n * 3); S.gustAt = new Float64Array(n * 9);
     S.beatRate = new Float64Array(n); S.beatAt = new Float64Array(n); S.restRate = new Float64Array(n * 2); S.restAt = new Float64Array(n * 2);
     S.beats = 2.6 * (act - 0.3);
-    function whole(hz) { return TAU * Math.max(1, Math.round(hz * L)) / L; }
     for (i = 0; i < n; i++) {
       S.size[i] = 0.86 + 0.28 * rnd(); S.fast[i] = 0.96 + 0.08 * rnd();
-      S.room[i] = 0.45 + 1.1 * rnd() * rnd() + 0.35 * rnd(); S.keen[i] = 0.45 + 0.9 * rnd();
+      S.room[i] = 0.45 + 1.1 * rnd() * rnd() + 0.35 * rnd(); S.keen[i] = 0.7 + 0.6 * rnd();
       S.gustRate[i * 3] = whole(0.035 + 0.05 * rnd()); S.gustRate[i * 3 + 1] = whole(0.1 + 0.12 * rnd()); S.gustRate[i * 3 + 2] = whole(0.25 + 0.2 * rnd());
       for (j = 0; j < 9; j++) S.gustAt[i * 9 + j] = TAU * rnd();
       for (j = 0; j < 2; j++) { S.restRate[i * 2 + j] = whole(1 / (5 + 7 * rnd())); S.restAt[i * 2 + j] = TAU * rnd(); }
       S.beatRate[i] = whole(3.1 * (0.9 + 0.2 * rnd()) / Math.sqrt(S.size[i])); S.beatAt[i] = TAU * rnd();
     }
-    /* the start: a loose cluster round the wandering point, flying its way */
+    /* the start: a loose stream along the track, flying its way */
     var first = new Float64Array(n * 7), T = S.T = new Float64Array(6);
     S.T0 = new Float64Array(6); S.T1 = new Float64Array(6);
-    S.path.at(S.k0 * dt, L, T);
     for (i = 0; i < n; i++) {
       var x, y, z;
       do { x = 2 * rnd() - 1; y = 2 * rnd() - 1; z = 2 * rnd() - 1; } while (x * x + y * y + z * z > 1);
-      first.set([T[0] + 0.9 * reach * x, T[1] + 0.9 * reach * y, T[2] + 0.3 * reach * z, T[3] * S.fast[i], T[4] * S.fast[i], T[5] * S.fast[i], 0], i * 7);
+      S.path.at(S.k0 * dt - 0.8 * S.lagT * x, L, T);
+      var vh = Math.sqrt(T[3] * T[3] + T[4] * T[4]) + 1e-12, sx = 0.8 * S.wide * y * T[4] / vh, sy = -0.8 * S.wide * y * T[3] / vh;
+      first.set([T[0] + sx, T[1] + sy, T[2] + 0.8 * S.tall * z, T[3] * S.fast[i], T[4] * S.fast[i], T[5] * S.fast[i], 0], i * 7);
     }
     S.kept = {}; S.kept[S.k0] = first;
-    S.acc = new Float64Array(n * 3); S.sumP = new Float64Array(n * 3); S.sumV = new Float64Array(n * 3); S.count = new Float64Array(n);
+    S.tight = new Float64Array(n); S.acc = new Float64Array(n * 3); S.sumP = new Float64Array(n * 3); S.sumV = new Float64Array(n * 3); S.count = new Float64Array(n);
+    S.pairs = new Int32Array(n * 48); S.gaps = new Float64Array(n * 96);       // the pairs of birds near each other, and the way and the distance from one to the other: the lists grow if they have to
+    S.cellOf = new Int32Array(n); S.order = new Int32Array(n); S.start = new Int32Array(BIRD_CELLS + 1); S.next = new Int32Array(BIRD_CELLS + 1);
     S.main = { k: null, a: new Float64Array(n * 7), b: new Float64Array(n * 7) };
     S.lead = { k: null, a: new Float64Array(n * 7), b: new Float64Array(n * 7) };
     S.now = new Float64Array(n * 7); S.steps = 0;
@@ -1202,50 +1325,130 @@ input[type="range"]:not(.scrub)::-moz-range-thumb { width: 14px; height: 14px; b
      velocity, how far it is banked. Nothing but a, k and what flockMake() fixed goes into it, and nothing in it
      is left to a browser's own rounding: additions, multiplications, divisions and square roots only. */
   function flockStep(S, a, b, k) {
-    var n = S.n, dt = S.dt, t = k * dt, T = S.T, acc = S.acc, sumP = S.sumP, sumV = S.sumV, count = S.count, room = S.room, i, j, o, q, i3, j3;
-    /* the wandering point: where it is, how it moves and how it turns, the last two taken over half a second */
-    var T0 = S.T0, T1 = S.T1, h = 0.25;
-    S.path.at(t - h, S.L, T0); S.path.at(t + h, S.L, T1); S.path.at(t, S.L, T); S.steps++;
-    var turnX = (T1[0] - 2 * T[0] + T0[0]) / (h * h), turnY = (T1[1] - 2 * T[1] + T0[1]) / (h * h), turnZ = (T1[2] - 2 * T[2] + T0[2]) / (h * h);
-    T[3] = (T1[0] - T0[0]) / (2 * h); T[4] = (T1[1] - T0[1]) / (2 * h); T[5] = (T1[2] - T0[2]) / (2 * h);
+    var n = S.n, dt = S.dt, t = k * dt, T = S.T, T0 = S.T0, T1 = S.T1, acc = S.acc, sumP = S.sumP, sumV = S.sumV, count = S.count, room = S.room, i, j, o, q, c, i3, j3;
+    S.steps++;
+    /* the track round the point the flock follows: where it is, how it moves and how it turns (the last two taken
+       over the time the flock flies two thirds of its half-width), at S.lags moments from ahead of the point to behind it */
+    var G = S.track, J = S.lags, each = S.lagEach, lead = S.lagLead, h = S.lagOver;
+    for (j = 0; j < J; j++) {
+      var u = t + (lead - j) * each; o = j * 9;
+      S.path.at(u - h, S.L, T0); S.path.at(u + h, S.L, T1); S.path.at(u, S.L, T);
+      for (c = 0; c < 3; c++) { G[o + c] = T[c]; G[o + 3 + c] = (T1[c] - T0[c]) / (2 * h); G[o + 6 + c] = (T1[c] - 2 * T[c] + T0[c]) / (h * h); }
+    }
+    /* the birds near each bird. They are sorted into cells as wide as a bird looks round it, so that a bird is
+       compared only with the birds of its own cell and of the cells round it: the cost grows with the number of
+       birds, not with its square. The order they are taken in is fixed by where they are, so the sums are the same
+       on every machine. */
     acc.fill(0); sumP.fill(0); sumV.fill(0); count.fill(0);
-    var near2 = S.near * S.near, half = S.apart / 2, push = S.push;
+    var cell = S.near, x0 = 1e9, y0 = 1e9, z0 = 1e9, x1 = -1e9, y1 = -1e9, z1 = -1e9, nx, ny, nz;
     for (i = 0; i < n; i++) {
-      o = i * 7; i3 = i * 3;
-      var xi = a[o], yi = a[o + 1], zi = a[o + 2];
-      for (j = i + 1; j < n; j++) {
-        q = j * 7;
-        var dx = a[q] - xi, dy = a[q + 1] - yi, dz = a[q + 2] - zi, d2 = dx * dx + dy * dy + dz * dz;
-        if (d2 >= near2) continue;
-        j3 = j * 3; count[i]++; count[j]++;
-        sumP[i3] += dx; sumP[i3 + 1] += dy; sumP[i3 + 2] += dz; sumP[j3] -= dx; sumP[j3 + 1] -= dy; sumP[j3 + 2] -= dz;
-        var ex = a[q + 3] - a[o + 3], ey = a[q + 4] - a[o + 4], ez = a[q + 5] - a[o + 5];
-        sumV[i3] += ex; sumV[i3 + 1] += ey; sumV[i3 + 2] += ez; sumV[j3] -= ex; sumV[j3 + 1] -= ey; sumV[j3 + 2] -= ez;
-        var apart = half * (room[i] + room[j]);
-        if (d2 < apart * apart) {
-          var d = Math.sqrt(d2) + 1e-9, w = 1 - d / apart, f = push * w * (1 + 3 * w * w) / d;
-          acc[i3] -= dx * f; acc[i3 + 1] -= dy * f; acc[i3 + 2] -= dz * f; acc[j3] += dx * f; acc[j3 + 1] += dy * f; acc[j3 + 2] += dz * f;
+      o = i * 7;
+      if (a[o] < x0) x0 = a[o]; if (a[o] > x1) x1 = a[o]; if (a[o + 1] < y0) y0 = a[o + 1]; if (a[o + 1] > y1) y1 = a[o + 1]; if (a[o + 2] < z0) z0 = a[o + 2]; if (a[o + 2] > z1) z1 = a[o + 2];
+    }
+    for (;;) {
+      nx = Math.floor((x1 - x0) / cell) + 1; ny = Math.floor((y1 - y0) / cell) + 1; nz = Math.floor((z1 - z0) / cell) + 1;
+      if (nx * ny * nz <= BIRD_CELLS) break;
+      cell *= 2;
+    }
+    var cells = nx * ny * nz, start = S.start, next = S.next, cellOf = S.cellOf, order = S.order;
+    for (c = 0; c <= cells; c++) start[c] = 0;
+    for (i = 0; i < n; i++) {
+      o = i * 7; c = (Math.floor((a[o + 2] - z0) / cell) * ny + Math.floor((a[o + 1] - y0) / cell)) * nx + Math.floor((a[o] - x0) / cell);
+      cellOf[i] = c; start[c + 1]++;
+    }
+    for (c = 0; c < cells; c++) { start[c + 1] += start[c]; next[c] = start[c]; }
+    for (i = 0; i < n; i++) order[next[cellOf[i]]++] = i;
+    var near2 = S.near * S.near, nearBy = S.near, half = S.apart / 2, push = S.push, pairs = S.pairs, gaps = S.gaps, most2 = pairs.length >> 1, m = 0, cx, cy, cz, w, ii, jj;
+    for (cz = 0; cz < nz; cz++) for (cy = 0; cy < ny; cy++) for (cx = 0; cx < nx; cx++) {
+      c = (cz * ny + cy) * nx + cx;
+      var s0 = start[c], e0 = start[c + 1];
+      if (s0 === e0) continue;
+      for (w = 0; w < 42; w += 3) {
+        var X = cx + BIRD_ROUND_CELLS[w], Y = cy + BIRD_ROUND_CELLS[w + 1], Z = cz + BIRD_ROUND_CELLS[w + 2];
+        if (X < 0 || X >= nx || Y < 0 || Y >= ny || Z >= nz) continue;
+        var c2 = (Z * ny + Y) * nx + X, s2 = start[c2], e2 = start[c2 + 1];
+        if (s2 === e2) continue;
+        for (ii = s0; ii < e0; ii++) {
+          i = order[ii]; o = i * 7; i3 = i * 3;
+          var xi = a[o], yi = a[o + 1], zi = a[o + 2];
+          for (jj = w ? s2 : ii + 1; jj < e2; jj++) {
+            j = order[jj]; q = j * 7;
+            var dx = a[q] - xi, dy = a[q + 1] - yi, dz = a[q + 2] - zi, d2 = dx * dx + dy * dy + dz * dz;
+            if (d2 >= near2) continue;
+            var by = 1 - d2 / near2, d = Math.sqrt(d2) + 1e-9;
+            j3 = j * 3; count[i] += by; count[j] += by;
+            var ex = by * (a[q + 3] - a[o + 3]), ey = by * (a[q + 4] - a[o + 4]), ez = by * (a[q + 5] - a[o + 5]);
+            sumV[i3] += ex; sumV[i3 + 1] += ey; sumV[i3 + 2] += ez; sumV[j3] -= ex; sumV[j3 + 1] -= ey; sumV[j3 + 2] -= ez;
+            if (m === most2) {                  // the list of pairs is full: twice as long
+              most2 *= 2; S.pairs = new Int32Array(most2 * 2); S.pairs.set(pairs); pairs = S.pairs; S.gaps = new Float64Array(most2 * 4); S.gaps.set(gaps); gaps = S.gaps;
+            }
+            pairs[m * 2] = i; pairs[m * 2 + 1] = j; gaps[m * 4] = dx / d; gaps[m * 4 + 1] = dy / d; gaps[m * 4 + 2] = dz / d; gaps[m * 4 + 3] = 1 - d / nearBy; m++;
+            var apart = half * (room[i] + room[j]);
+            if (d2 < apart * apart) {
+              var v = 1 - d / apart, f = push * v * (1 + 3 * v * v) / d;
+              acc[i3] -= dx * f; acc[i3 + 1] -= dy * f; acc[i3 + 2] -= dz * f; acc[j3] += dx * f; acc[j3 + 1] += dy * f; acc[j3 + 2] += dz * f;
+            }
+          }
         }
       }
     }
-    var M = S.margin, wall = S.wall, far = S.far, deep = S.deep, gust = S.gust, most = S.most, e, r;
+    /* the room each bird has: with more birds near it than it wants it is pressed away from each of them, with
+       fewer it is drawn to them. Two birds press on each other by what both feel, so the push is the same on both:
+       the flock is squeezed where it is led into a turn and spreads again after it, as a body of water would. */
+    var full = S.full, press = S.press, draw = -S.draw;
+    for (i = 0; i < n; i++) { c = (count[i] - full) / full; sumP[i * 3] = sumP[i * 3 + 1] = sumP[i * 3 + 2] = 0; S.tight[i] = c < draw ? draw : c > 3 ? 3 : c; }
+    var tight = S.tight;
+    for (w = 0; w < m; w++) {
+      i = pairs[w * 2]; j = pairs[w * 2 + 1]; i3 = i * 3; j3 = j * 3;
+      var u = gaps[w * 4 + 3], f = press * (tight[i] + tight[j]) * u * u, fx = gaps[w * 4] * f, fy = gaps[w * 4 + 1] * f, fz = gaps[w * 4 + 2] * f;
+      sumP[i3] -= fx; sumP[i3 + 1] -= fy; sumP[i3 + 2] -= fz; sumP[j3] += fx; sumP[j3 + 1] += fy; sumP[j3 + 2] += fz;
+    }
+    var M = S.margin, wall = S.wall, far = S.far, deep = S.deep, gust = S.gust, most = S.most, wide2 = S.wide * S.wide, flat = wide2 / (S.tall * S.tall), last = J - 1.000001, cost = S.cost, e, r, on;
+    var wave0 = S.waveRate[0] * t + S.waveAt[0], wave1 = S.waveRate[1] * t + S.waveAt[1];
     function back(e) { r = 1 - e / M; return wall * (r > 2 ? 4 : r * r); }
     for (i = 0; i < n; i++) {
       o = i * 7; i3 = i * 3;
-      var x = a[o], y = a[o + 1], z = a[o + 2], vx = a[o + 3], vy = a[o + 4], vz = a[o + 5], ax = 0, ay = 0, az = 0, c = count[i];
-      /* what a bird chooses to do: stay together, fly the same way ... */
-      if (c > 0) { ax = (S.together * sumP[i3] + S.same * sumV[i3]) / c; ay = (S.together * sumP[i3 + 1] + S.same * sumV[i3 + 1]) / c; az = (S.together * sumP[i3 + 2] + S.same * sumV[i3 + 2]) / c; }
-      /* ... follow the wandering point ... */
-      var tx = T[0] - x, ty = T[1] - y, tz = T[2] - z, away = Math.sqrt(tx * tx + ty * ty + tz * tz) + 1e-9;
-      var lost = away > S.lost ? (away < S.lostBy ? (away - S.lost) / (S.lostBy - S.lost) : 1) : 0, pull = S.follow * (S.keen[i] + 2 * lost);
-      ax += tx * pull + (T[3] - vx) * S.followSame; ay += ty * pull + (T[4] - vy) * S.followSame; az += tz * pull * S.followLevel + (T[5] - vz) * S.followSame;
+      var x = a[o], y = a[o + 1], z = a[o + 2], vx = a[o + 3], vy = a[o + 4], vz = a[o + 5], ax = 0, ay = 0, az = 0;
+      /* what a bird chooses to do: keep the room it wants, fly the way the birds near it fly ... */
+      c = count[i];
+      if (c > 1e-9) { ax = sumP[i3] + S.same * sumV[i3] / c; ay = sumP[i3 + 1] + S.same * sumV[i3 + 1] / c; az = sumP[i3 + 2] + S.same * sumV[i3 + 2] / c; }
+      /* ... keep to the track. Where a bird is along the stream is the place on the track nearest to it: so many
+         seconds of flight behind the point, or ahead of it. It goes by the track there: where it runs, which way,
+         and how it turns. So a turn passes down the stream from its head to its tail, as the stream reaches it. */
+      var best = 1e30, jb = 0, p;
+      for (j = 0; j < J; j++) {
+        q = j * 9;
+        var gx = G[q] - x, gy = G[q + 1] - y, gz = G[q + 2] - z, g2 = gx * gx + gy * gy + gz * gz;
+        cost[j] = g2; if (g2 < best) { best = g2; jb = j; }
+      }
+      p = jb;
+      if (jb > 0 && jb < J - 1) { var bow = cost[jb - 1] - 2 * best + cost[jb + 1]; if (bow > 1e-30) p += 0.5 * (cost[jb - 1] - cost[jb + 1]) / bow; }       // between two of the track's moments: where the three nearest say the least is
+      p = p < 0 ? 0 : p > last ? last : p;
+      var lag = (p - lead) * each;
+      j = Math.floor(p); p -= j; q = j * 9;
+      var rx = G[q] + (G[q + 9] - G[q]) * p, ry = G[q + 1] + (G[q + 10] - G[q + 1]) * p, rz = G[q + 2] + (G[q + 11] - G[q + 2]) * p;
+      var rvx = G[q + 3] + (G[q + 12] - G[q + 3]) * p, rvy = G[q + 4] + (G[q + 13] - G[q + 4]) * p, rvz = G[q + 5] + (G[q + 14] - G[q + 5]) * p;
+      var rax = G[q + 6] + (G[q + 15] - G[q + 6]) * p, ray = G[q + 7] + (G[q + 16] - G[q + 7]) * p, raz = G[q + 8] + (G[q + 17] - G[q + 8]) * p;
+      var ox = x - rx, oy = y - ry, oz = z - rz, rv2 = rvx * rvx + rvy * rvy + rvz * rvz + 1e-18;
+      on = (ox * rvx + oy * rvy + oz * rvz) / rv2; ox -= on * rvx; oy -= on * rvy; oz -= on * rvz;      // off the track: sideways and up or down, not along it
+      /* the stream is wider than it is tall, and banked as its birds are: across it (level, to the right of the
+         track, the inside of a turn lower) and up through it */
+      var rh = Math.sqrt(rvx * rvx + rvy * rvy) + 1e-12, nx0 = rvy / rh, ny0 = -rvx / rh, lean0 = (rax * nx0 + ray * ny0) * S.roll, cb = 1 / Math.sqrt(1 + lean0 * lean0), sb = lean0 * cb;
+      var os = (ox * nx0 + oy * ny0) * cb - oz * sb, ou = (ox * nx0 + oy * ny0) * sb + oz * cb;
+      var out = Math.sqrt((os * os + ou * ou * flat) / wide2) + 1e-9;           // how far out it is, in half-widths of the stream
+      var lost = out > S.lost ? (out < S.lostBy ? (out - S.lost) / (S.lostBy - S.lost) : 1) : 0, hold = out > S.free ? S.hold * (1 - S.free / out) * (S.keen[i] + 2 * lost) : 0;
+      var hs = hold * os, hu = hold * ou * flat;
+      /* its own speed: a bird behind the middle of the stream flies faster and one ahead of it slower, the more
+         the farther: the stream keeps its length, and a bird left behind catches up */
+      var late = lag / S.lagT, own = S.speed * S.fast[i] * (1 + S.gather * (late < -1.5 ? -1.5 : late > 3 ? 3 : late)), fo = own / Math.sqrt(rv2);
+      ax += (rvx * fo - vx) * S.follow - (hs * cb + hu * sb) * nx0; ay += (rvy * fo - vy) * S.follow - (hs * cb + hu * sb) * ny0; az += (rvz * fo - vz) * S.follow + hs * sb - hu * cb;
       /* ... its own gusts: a slow drift through the flock, and quicker ones ... */
-      var R3 = S.gustRate, G = S.gustAt, g9 = i * 9, g0 = R3[i * 3] * t, g1 = R3[i * 3 + 1] * t, g2 = R3[i * 3 + 2] * t;
-      ax += gust * (0.35 * birdSin(g0 + G[g9]) + birdSin(g1 + G[g9 + 3]) + 0.6 * birdSin(g2 + G[g9 + 6]));
-      ay += gust * (0.35 * birdSin(g0 + G[g9 + 1]) + birdSin(g1 + G[g9 + 4]) + 0.6 * birdSin(g2 + G[g9 + 7]));
-      az += 0.3 * gust * (0.35 * birdSin(g0 + G[g9 + 2]) + birdSin(g1 + G[g9 + 5]) + 0.6 * birdSin(g2 + G[g9 + 8]));
+      var R3 = S.gustRate, Q = S.gustAt, g9 = i * 9, g0 = R3[i * 3] * t, g1 = R3[i * 3 + 1] * t, g2 = R3[i * 3 + 2] * t;
+      ax += gust * (0.35 * birdSin(g0 + Q[g9]) + birdSin(g1 + Q[g9 + 3]) + 0.6 * birdSin(g2 + Q[g9 + 6]));
+      ay += gust * (0.35 * birdSin(g0 + Q[g9 + 1]) + birdSin(g1 + Q[g9 + 4]) + 0.6 * birdSin(g2 + Q[g9 + 7]));
+      az += 0.3 * gust * (0.35 * birdSin(g0 + Q[g9 + 2]) + birdSin(g1 + Q[g9 + 5]) + 0.6 * birdSin(g2 + Q[g9 + 8]));
       /* ... and level flight: no more of all that than a bird turns of its own accord */
-      az -= S.level * vz;
+      az -= S.level * (vz - rvz);
       var am = Math.sqrt(ax * ax + ay * ay + az * az);
       if (am > most * (1 + lost)) { am = most * (1 + lost) / am; ax *= am; ay *= am; az *= am; }       // a bird that has lost the flock turns harder
       /* what it has to do comes on top, whole: keep apart ... */
@@ -1254,11 +1457,11 @@ input[type="range"]:not(.scrub)::-moz-range-thumb { width: 14px; height: 14px; b
       ax += px; ay += py; az += pz;
       /* ... turn back from the frame's edges and from the horizon, as the camera sees them, and from the near and far ends ... */
       if (!S.dome) {
-        var sc = far / Math.max(y, 0.2), sx = x * sc, sy = z * sc;
-        e = S.A / 2 + sx; if (e < M) ax += back(e);
-        e = S.A / 2 - sx; if (e < M) ax -= back(e);
-        e = sy - S.floor; if (e < M) az += back(e);
-        e = S.B - sy; if (e < M) az -= back(e);
+        var sc = far / Math.max(y, 0.2), wx = x * sc, wy = z * sc;
+        e = S.A / 2 + wx; if (e < M) ax += back(e);
+        e = S.A / 2 - wx; if (e < M) ax -= back(e);
+        e = wy - S.floor; if (e < M) az += back(e);
+        e = S.B - wy; if (e < M) az -= back(e);
         e = y - (far - deep); if (e < M) ay += back(e);
         e = far + deep - y; if (e < M) ay -= back(e);
       } else {
@@ -1267,16 +1470,16 @@ input[type="range"]:not(.scrub)::-moz-range-thumb { width: 14px; height: 14px; b
         e = z - (far - deep); if (e < M) az += back(e);
         e = far + deep - z; if (e < M) az -= back(e);
       }
-      /* ... and turn with the wandering point, as the whole flock does */
-      ax += turnX; ay += turnY; az += turnZ;
+      /* ... turn as the track turns where it is, and ride the wave that runs down the stream */
+      var side = S.wave * (birdSin(wave0 - S.waveTurn[0] * late) + 0.6 * birdSin(wave1 - S.waveTurn[1] * late));
+      ax += S.ahead * rax + side * nx0; ay += S.ahead * ray + side * ny0; az += S.ahead * raz + 0.4 * S.wave * birdSin(wave1 - S.waveTurn[0] * late + 1.3);
       /* a turn banks the bird: how hard it is pushed to its right, in the level plane (an arctangent, near enough) */
       var vh = Math.sqrt(vx * vx + vy * vy) + 1e-12, lean = (ax * vy - ay * vx) / vh / S.g, bank = lean / (1 + 0.28 * lean * lean);
       if (lean > 1) bank = 1.5707963 - lean / (lean * lean + 0.28); else if (lean < -1) bank = -1.5707963 - lean / (lean * lean + 0.28);
-      /* its own speed */
-      var v0 = Math.sqrt(vx * vx + vy * vy + vz * vz) + 1e-12, behind = away / S.followFar - 1;
-      var own = S.speed * S.fast[i] * (1 + 0.3 * (behind < 0 ? 0 : behind > 1 ? 1 : behind)), kv = S.pace * (own - v0) / v0;      // a bird left behind flies faster
+      /* that speed is the speed it makes along the track, so that a bird that weaves or swings wide keeps its place in the stream */
+      var v0 = Math.sqrt(vx * vx + vy * vy + vz * vz) + 1e-12, along = (vx * rvx + vy * rvy + vz * rvz) / Math.sqrt(rv2), kv = S.pace * (own - (along > 0.6 * v0 ? along : 0.6 * v0)) / v0;
       vx += (ax + vx * kv) * dt; vy += (ay + vy * kv) * dt; vz += (az + vz * kv) * dt;
-      var v1 = Math.sqrt(vx * vx + vy * vy + vz * vz) + 1e-12, lim = v1 < 0.7 * own ? 0.7 * own / v1 : v1 > 1.35 * own ? 1.35 * own / v1 : 1;
+      var v1 = Math.sqrt(vx * vx + vy * vy + vz * vz) + 1e-12, lim = v1 < 0.7 * own ? 0.7 * own / v1 : v1 > 1.5 * own ? 1.5 * own / v1 : 1;
       vx *= lim; vy *= lim; vz *= lim;
       b[o] = x + vx * dt; b[o + 1] = y + vy * dt; b[o + 2] = z + vz * dt; b[o + 3] = vx; b[o + 4] = vy; b[o + 5] = vz;
       b[o + 6] = a[o + 6] + (bank - a[o + 6]) * Math.min(1, 3.5 * dt);
@@ -1299,24 +1502,60 @@ input[type="range"]:not(.scrub)::-moz-range-thumb { width: 14px; height: 14px; b
     }
   }
 
-  /* The flock at time t (seconds, any size, either sign), into out: seven numbers a bird, as in flockStep(). */
+  /* Which bird of the lead-in each bird is eased to when a round closes: S.pair. The birds of a flock change
+     places all the time, so a round later a bird is somewhere else in the flock: easing each one back to its own
+     old place would draw the whole flock together and let it out again. Instead each is eased to the bird that is
+     nearest to it, halfway through the closing stretch: the two flocks are cut in two along their widest way,
+     half the birds to either side, each half in two again, and so on down to single birds, which are paired.
+     At the end of the round every bird has taken the place, the size and the wing beat of its partner: the same
+     picture as the round's first, bird for bird. */
+  function flockPairs(S) {
+    if (S.pair) return S.pair;
+    var n = S.n, R = { k: null, a: new Float64Array(n * 7), b: new Float64Array(n * 7) }, mid = S.K - (S.KF >> 1), i;
+    flockSeek(S, R, mid);
+    var A = new Float64Array(R.a);
+    flockSeek(S, R, mid - S.K);
+    var B = R.a, ia = new Int32Array(n), ib = new Int32Array(n), pair = new Int32Array(n), way = 0;
+    for (i = 0; i < n; i++) ia[i] = ib[i] = i;
+    function byA(p, q) { return A[p * 7 + way] - A[q * 7 + way] || p - q; }
+    function byB(p, q) { return B[p * 7 + way] - B[q * 7 + way] || p - q; }
+    function cut(lo, hi) {
+      if (hi - lo < 2) { if (hi > lo) pair[ia[lo]] = ib[lo]; return; }
+      var c, most = -1;
+      for (c = 0; c < 3; c++) {
+        var least = 1e30, top = -1e30;
+        for (i = lo; i < hi; i++) { var v = A[ia[i] * 7 + c]; if (v < least) least = v; if (v > top) top = v; }
+        if (top - least > most) { most = top - least; way = c; }
+      }
+      ia.subarray(lo, hi).sort(byA); ib.subarray(lo, hi).sort(byB);
+      var half = (lo + hi) >> 1;
+      cut(lo, half); cut(half, hi);
+    }
+    cut(0, n);
+    return (S.pair = pair);
+  }
+
+  /* The flock at time t (seconds, any size, either sign), into out: seven numbers a bird, as in flockStep().
+     S.ease says how far the round's closing has gone at that moment, 0..1: the birds are drawn by it too. */
   function flockAt(S, t, out) {
     var K = S.K, n = S.n, u = t / S.L, kf = (u - Math.floor(u)) * K, k = Math.min(K - 1, Math.floor(kf)), f = kf - k, i, c;
     flockSeek(S, S.main, k);
     var a = S.main.a, b = S.main.b;
     for (i = 0; i < n * 7; i++) out[i] = a[i] + (b[i] - a[i]) * f;
+    S.ease = 0;
     if (kf <= K - S.KF) return;
-    /* the end of the round: eased towards the same moment of the lead-in, one round earlier */
-    var w = (kf - (K - S.KF)) / S.KF, h = w * w * w * (w * (6 * w - 15) + 10), dh = 30 * w * w * (1 - w) * (1 - w) / (S.KF * S.dt);
+    /* the end of the round: each bird eased towards its partner at the same moment of the lead-in, one round earlier */
+    var w = (kf - (K - S.KF)) / S.KF, h = w * w * w * (w * (6 * w - 15) + 10), dh = 30 * w * w * (1 - w) * (1 - w) / (S.KF * S.dt), pair = flockPairs(S);
     flockSeek(S, S.lead, k - K);
+    S.ease = h;
     var la = S.lead.a, lb = S.lead.b;
     for (i = 0; i < n; i++) {
-      var o = i * 7;
+      var o = i * 7, p = pair[i] * 7;
       for (c = 0; c < 3; c++) {
-        var dp = la[o + c] + (lb[o + c] - la[o + c]) * f - out[o + c], dv = la[o + 3 + c] + (lb[o + 3 + c] - la[o + 3 + c]) * f - out[o + 3 + c];
+        var dp = la[p + c] + (lb[p + c] - la[p + c]) * f - out[o + c], dv = la[p + 3 + c] + (lb[p + 3 + c] - la[p + 3 + c]) * f - out[o + 3 + c];
         out[o + c] += h * dp; out[o + 3 + c] += h * dv + dh * dp;      // the heading is where the bird really goes
       }
-      out[o + 6] += h * (la[o + 6] + (lb[o + 6] - la[o + 6]) * f - out[o + 6]);
+      out[o + 6] += h * (la[p + 6] + (lb[p + 6] - la[p + 6]) * f - out[o + 6]);
     }
   }
 
@@ -1330,12 +1569,13 @@ input[type="range"]:not(.scrub)::-moz-range-thumb { width: 14px; height: 14px; b
     return rung;
   }
 
-  /* The flock of a frame: made once for each shape of room, set of settings and length of round, then kept.
+  /* What a frame asks of its flock: the shape of its room, the settings and the length of the round, and a key that
+     names the flight: two frames with the same key show the same birds.
      A loop shorter than BIRD_SHORT seconds is not closed: its one wheel would have to be flown at about three times
      the flock's pace or more, and from two and a half seconds down a flock no longer holds together. Such a loop
      is flown as if there were none. */
-  function flockOf(U, G) {
-    var look = U.prepared.look, loop = U.scene.timeLoop >= BIRD_SHORT ? U.scene.timeLoop : 0, i;
+  function flockAsk(U, G) {
+    var look = U.prepared.look, loop = U.scene.timeLoop >= BIRD_SHORT ? U.scene.timeLoop : 0;
     var n = Math.min(BIRD_MOST, Math.round(look.birds)), near = clamp(+look.birdSize || 1, 0.25, 4), act = clamp(+look.birdActivity || 0, 0, 1), seed = Math.round(+look.birdSeed || 0);
     var L = loop > 0 ? loop / Math.ceil(loop / BIRD_ROUND) : BIRD_ROUND, A, B;
     if (G.dome) A = B = Math.floor(G.A * 100 + 1e-6) / 100;
@@ -1343,27 +1583,75 @@ input[type="range"]:not(.scrub)::-moz-range-thumb { width: 14px; height: 14px; b
       var wide = U.width > U.height, rung = flockShape(U.width, U.height);
       A = wide ? rung : 1; B = Math.floor(U.options.horizon * 100 + 1e-6) / 100 * (wide ? 1 : rung);     // the horizon line, to a hundredth of the height
     }
-    var key = [G.dome ? 1 : 0, A, B, n, near, act, seed, L].join(' ');
+    return { dome: G.dome, A: A, B: B, n: n, near: near, act: act, seed: seed, L: L, key: [G.dome ? 1 : 0, A, B, n, near, act, seed, L].join(' ') };
+  }
+  /* The flock of a frame: made once for each shape of room, set of settings and length of round, then kept. */
+  function flockOf(U, G) {
+    var ask = flockAsk(U, G), key = ask.key, i;
     for (i = 0; i < FLOCKS.length; i++) if (FLOCKS[i].key === key) { var S = FLOCKS.splice(i, 1)[0]; FLOCKS.unshift(S); return S; }
-    var made = flockMake(G.dome, A, B, n, near, act, seed, L);
+    var made = flockMake(ask.dome, ask.A, ask.B, ask.n, ask.near, ask.act, ask.seed, ask.L);
     made.key = key; FLOCKS.unshift(made);
-    if (FLOCKS.length > 8) FLOCKS.pop();
+    /* no more than eight are kept, and no more than BIRD_HELD birds in all, but always the one just made */
+    var held = 0;
+    for (i = 0; i < FLOCKS.length; i++) { held += FLOCKS[i].n; if (i > 0 && (i >= 8 || held > BIRD_HELD)) { FLOCKS.length = i; break; } }
     return made;
   }
 
-  var birdPx = [0, 0, 0, 1], birdPt = new Float64Array(14);
+  /* The name of the flight a scene shows in a frame of this size, without flying it; null with no birds. Two frames
+     of one name show the same birds. */
+  function flockName(sceneIn, width, height) {
+    var s = merge(SCENE, sceneIn), look = merge(LOOK, typeof s.look === 'string' ? LOOKS[s.look] : s.look);
+    if (!(look.birds >= 0.5)) return null;
+    var U = { width: width, height: height, options: merge(VIEW, s.view), scene: s, prepared: { look: look } };
+    return flockAsk(U, flockFrame(U)).key;
+  }
+
+  /* A clock for a page that keeps its flock flying, as the demo and TBASkyGL.background() do. A page's own clock
+     runs on for as long as the page is open, and a flock that is new to the page (another number of birds, another
+     shape of frame) would have to be flown from the start of its round up to that moment before its first picture:
+     seconds, for a large flock late in a round. So the page starts each new flock at the start of its round, and
+     does not run a flock on while it draws none of it (a hidden tab): then coming back costs no more either.
+     flockClock() gives a function: clock(scene, width, height, seconds) is the time to put into the scene, where
+     seconds is the page's own clock. With no birds in the scene it gives the page's seconds as they are. */
+  function flockClock() {
+    var name = null, from = 0, last = 0;
+    return function (scene, width, height, seconds) {
+      var asked = flockName(scene, width, height);
+      if (asked === null) { name = null; return seconds; }
+      if (asked !== name) { name = asked; from = seconds; }
+      else if (seconds - last > 1) from += seconds - last - 1;        // nothing drawn for a while: the flight goes on from where it was
+      last = seconds;
+      return seconds - from;
+    };
+  }
+
+  var birdPx = [0, 0, 0, 1], birdPt = new Float64Array(14), birdWing = [0, 0];
+  /* how bird i holds its wings at time t: the angle of the inner part of a wing and of the outer, beating or held in a glide */
+  function birdWings(S, i, t) {
+    var beat = S.beatRate[i] * t + S.beatAt[i];
+    var go = smoothstep(-0.25, 0.25, Math.sin(S.restRate[i * 2] * t + S.restAt[i * 2]) + 0.7 * Math.sin(S.restRate[i * 2 + 1] * t + S.restAt[i * 2 + 1]) + S.beats);
+    birdWing[0] = mix(0.16, 0.1 + 0.55 * Math.sin(beat), go); birdWing[1] = mix(-0.1, 0.02 + 0.55 * Math.sin(beat) + 0.5 * Math.sin(beat - 1), go);
+  }
   /* a stroke's half-width in pixels: half of what shows of the wing there, never less than the wing is thick */
   function birdWide(half, thin, k) { return Math.max(BIRD_FINE, Math.sqrt(half * half + thin * thin) * k); }
   function birds(U) {
     var sky = U.prepared, sc = U.scene;
     if (!sky || !sc || !(sky.look.birds >= 0.5)) return null;
     var G = flockFrame(U), S = flockOf(U, G), n = S.n, W = U.width, H = U.height, t = sc.time || 0, P = S.now, unit = G.unit, far = S.far, dome = G.dome;
+    /* the moment within the round, taken off exactly: so a moment whole rounds later is the same moment to the last
+       bit, in the flight and in the wing beats */
+    t -= S.L * Math.floor(t / S.L);
+    if (!(t >= 0 && t < S.L)) t = 0;
     flockAt(S, t, P);
     var out = new Float32Array(n * BIRD_NUM), m = 0, i, j, c;
     for (i = 0; i < n; i++) {
       var o = i * 7, x = P[o], y = P[o + 1], z = P[o + 2], depth = dome ? z : y;
       if (depth < 0.1) continue;
-      var k = far / depth * unit, cx = G.cx + x * k, cy = G.cy - (dome ? y : z) * k, wing = S.span * S.drawn * S.size[i], reachPx = 0.6 * wing * k + 2;
+      /* its size and its wings: while a round closes, on the way to its partner's (flockPairs) */
+      birdWings(S, i, t);
+      var size = S.size[i], t1 = birdWing[0], t2 = birdWing[1];
+      if (S.ease > 0) { j = S.pair[i]; birdWings(S, j, t); size += (S.size[j] - size) * S.ease; t1 += (birdWing[0] - t1) * S.ease; t2 += (birdWing[1] - t2) * S.ease; }
+      var k = far / depth * unit, cx = G.cx + x * k, cy = G.cy - (dome ? y : z) * k, wing = S.span * S.drawn * size, reachPx = 0.6 * wing * k + 2;
       if (cx < -reachPx || cx > W + reachPx || cy < -reachPx || cy > H + reachPx) continue;
       /* the sky's light behind it: with little of it the bird cannot be told from the sky */
       shade(U, clamp(cx, 0.5, W - 0.5), clamp(cy, 0.5, H - 0.5), birdPx);
@@ -1376,10 +1664,6 @@ input[type="range"]:not(.scrub)::-moz-range-thumb { width: 14px; height: 14px; b
       var fh = Math.sqrt(fx * fx + fy * fy), rx = fh > 1e-6 ? fy / fh : 1, ry = fh > 1e-6 ? -fx / fh : 0;
       var ux = ry * fz, uy = -rx * fz, uz = rx * fy - ry * fx, cb = Math.cos(P[o + 6]), sb = Math.sin(P[o + 6]);
       var Rx = rx * cb - ux * sb, Ry = ry * cb - uy * sb, Rz = -uz * sb, Ux = ux * cb + rx * sb, Uy = uy * cb + ry * sb, Uz = uz * cb;
-      /* the wings: beating, or held in a glide */
-      var beat = S.beatRate[i] * t + S.beatAt[i];
-      var go = smoothstep(-0.25, 0.25, Math.sin(S.restRate[i * 2] * t + S.restAt[i * 2]) + 0.7 * Math.sin(S.restRate[i * 2 + 1] * t + S.restAt[i * 2 + 1]) + S.beats);
-      var t1 = mix(0.16, 0.1 + 0.55 * Math.sin(beat), go), t2 = mix(-0.1, 0.02 + 0.55 * Math.sin(beat) + 0.5 * Math.sin(beat - 1), go);
       var c1 = Math.cos(t1), s1 = Math.sin(t1), c2 = Math.cos(t2), s2 = Math.sin(t2);
       /* seven points in the flock's space, each put through the camera by itself. Lengths are shares of the
          wingspan: the wings leave the body ahead of its middle, reach a little forward to the wrist and sweep back
@@ -1464,7 +1748,7 @@ input[type="range"]:not(.scrub)::-moz-range-thumb { width: 14px; height: 14px; b
     version: 1, table: TB, SCENE: SCENE, frame: frameAll, pacing: pacing, N_EL: N_EL, N_AZ: N_AZ, LOOK: LOOK, LOOKS: LOOKS, VIEW: VIEW,
     sunPosition: sunPosition, sunAt: sunAt, sceneAt: sceneAt, dayEvents: dayEvents, phase: phase,
     prepare: prepare, uniforms: uniforms, shade: shade, render: renderAll, stops: stops, css: css,
-    birds: birds, birdCover: birdCover, flockAt: flockAt, flockOf: flockOf, flockFrame: flockFrame, flockShape: flockShape, BIRD: { numbers: BIRD_NUM, strokes: BIRD_SEGS, widths: BIRD_RADS, tail: BIRD_TAIL, round: BIRD_ROUND, ease: BIRD_EASE, hz: BIRD_HZ, shapes: BIRD_SHAPES, short: BIRD_SHORT, most: BIRD_MOST },
+    birds: birds, birdCover: birdCover, flockAt: flockAt, flockPairs: flockPairs, flockOf: flockOf, flockFrame: flockFrame, flockShape: flockShape, flockName: flockName, flockClock: flockClock, BIRD: { numbers: BIRD_NUM, strokes: BIRD_SEGS, widths: BIRD_RADS, tail: BIRD_TAIL, round: BIRD_ROUND, ease: BIRD_EASE, hz: BIRD_HZ, shapes: BIRD_SHAPES, short: BIRD_SHORT, most: BIRD_MOST },
     stars: stars, starDot: starDot, starField: starField, STAR_EDGE: STAR_EDGE, STAR_FLOOR: STAR_FLOOR,
     keyAt: function (h, look) { return keyAt(h, merge(LOOK, look)); }, toLinear: toLinear, toDisplay: toDisplay, merge: merge
   };
@@ -1851,6 +2135,7 @@ input[type="range"]:not(.scrub)::-moz-range-thumb { width: 14px; height: 14px; b
     var calm = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
     if (view.kind === 'cpu') view.scale = 0.25;
     var flying = false;       // birds in the picture: it is drawn again, at the same rate as for the stars' shimmer
+    var clock = Sky.flockClock();     // and a flock that is new to the page starts at the start of its round
     function fit() {
       var own = window.devicePixelRatio || 1, dpr = Math.min(own, o.pixelRatio || 2);
       var w = Math.max(2, Math.round(canvas.clientWidth * dpr)), h = Math.max(2, Math.round(canvas.clientHeight * dpr));
@@ -1863,7 +2148,7 @@ input[type="range"]:not(.scrub)::-moz-range-thumb { width: 14px; height: 14px; b
       var scale = fit(), since = now - last;
       if (!dirty && !((shimmer || flying) && since >= 1000 / (o.fps || 30) - 2) && !(o.place && since > 20000)) return;
       var s = o.place ? Sky.merge(scene, Sky.sceneAt(new Date(), o.place.latitude, o.place.longitude)) : scene;
-      var U = Sky.frame(Sky.merge(s, { time: calm ? 0 : now / 1000, pixelScale: scale }), canvas.width, canvas.height, 0);
+      var U = Sky.frame(Sky.merge(s, { time: calm ? 0 : clock(s, canvas.width, canvas.height, now / 1000), pixelScale: scale }), canvas.width, canvas.height, 0);
       flying = !calm && !!U.birds && U.birds.live;
       view.draw(U);
       shimmer = !calm && !!U.stars && U.stars.live; dirty = false; last = now;
@@ -2118,7 +2403,7 @@ input[type="range"]:not(.scrub)::-moz-range-thumb { width: 14px; height: 14px; b
   var state = {
     hour: 17.5, latitude: 40, dayOfYear: 80,
     playing: !reduce, loop: 'day', seconds: 60, linger: true,
-    flock: { on: false, birds: 40, birdSize: 1, birdActivity: 0.4 },
+    flock: { on: false, birds: 600, birdSize: 1, birdActivity: 0.4 },
     size: 'phone', lookName: 'tba', facing: 'W', transparent: true,
     look: Sky.merge(Sky.LOOK, Sky.LOOKS.tba),
     view: { mode: 'window', heading: 0, compass: 270, span: 40, top: 90, horizon: 1, curve: 1.5 }
@@ -2131,8 +2416,10 @@ input[type="range"]:not(.scrub)::-moz-range-thumb { width: 14px; height: 14px; b
 
   function sizeNow() { var i; for (i = 0; i < Ex.SIZES.length; i++) if (Ex.SIZES[i].id === state.size) return Ex.SIZES[i]; return Ex.SIZES[0]; }
   /* The birds are a layer of their own: their settings stay when the colour look changes, and they fly on the page's
-     own clock. With a flock in the sky a scene carries the moment on screen, so that a saved still shows the same birds. */
-  var flying = false, flockTime = 0, flockNote = null;
+     own clock, each new flock from the start of its round (Sky.flockClock: so a change of the flock on a page that
+     has been open for a while costs no more than the first picture did). With a flock in the sky a scene carries the
+     moment on screen, so that a saved still shows the same birds. */
+  var flying = false, flockTime = 0, flockNote = null, flockClock = Sky.flockClock();
   function flockIntoLook() {
     var f = state.flock;
     state.look.birds = f.on ? f.birds : 0; state.look.birdSize = f.on ? f.birdSize : Sky.LOOK.birdSize; state.look.birdActivity = f.on ? f.birdActivity : Sky.LOOK.birdActivity;
@@ -2180,7 +2467,7 @@ input[type="range"]:not(.scrub)::-moz-range-thumb { width: 14px; height: 14px; b
   function draw(now) {
     /* the stars shimmer on the page's own clock, also while the day stands still; a played day gives them short streaks */
     var s = scene();
-    s.time = reduce ? 0 : now / 1000; s.trail = state.playing ? passed : 0; s.pixelScale = pixelScale;
+    s.time = reduce ? 0 : flockClock(s, canvas.width, canvas.height, now / 1000); s.trail = state.playing ? passed : 0; s.pixelScale = pixelScale;
     var U = Sky.frame(s, canvas.width, canvas.height, state.playing ? frameCount % 4096 : 0), sun = U.sunPosition;
     renderer.draw(U);
     shimmering = !reduce && !!U.stars && U.stars.live; lastDraw = now;
@@ -2262,8 +2549,12 @@ input[type="range"]:not(.scrub)::-moz-range-thumb { width: 14px; height: 14px; b
     ['horizon', function () { return state.view.horizon; }, function (v) { state.view.horizon = v; }, function (v) { return Math.round(v * 100) + '%'; }],
     ['curve', function () { return state.view.curve; }, function (v) { state.view.curve = v; }, function (v) { return v.toFixed(2); }]
   ];
-  /* the birds: moving one of their sliders switches them on */
-  [['birds', function (v) { return String(v); }], ['birdSize', function (v) { return v.toFixed(2) + ' \u00d7'; }], ['birdActivity', function (v) { return v.toFixed(2); }]].forEach(function (b) {
+  /* the birds: moving one of their sliders switches them on. "How many" steps through FLOCK_SIZES, from a few birds
+     that read as birds to a flock that reads as one body. */
+  var FLOCK_SIZES = [5, 10, 20, 40, 60, 100, 150, 250, 400, 600, 800, 1200, 1600, 2000];
+  function flockStop(n) { var best = 0, i; for (i = 1; i < FLOCK_SIZES.length; i++) if (Math.abs(FLOCK_SIZES[i] - n) < Math.abs(FLOCK_SIZES[best] - n)) best = i; return best; }
+  SLIDERS.push(['birds', function () { return flockStop(state.flock.birds); }, function (v) { state.flock.birds = FLOCK_SIZES[v]; state.flock.on = true; }, function () { return String(state.flock.birds); }]);
+  [['birdSize', function (v) { return v.toFixed(2) + ' \u00d7'; }], ['birdActivity', function (v) { return v.toFixed(2); }]].forEach(function (b) {
     SLIDERS.push([b[0], function () { return state.flock[b[0]]; }, function (v) { state.flock[b[0]] = v; state.flock.on = true; }, b[1]]);
   });
   ['exposure', 'saturation', 'teal', 'glow', 'duskContrast', 'dayContrast', 'nightKey', 'stars', 'twinkle', 'starSize', 'grain'].forEach(function (key) {
