@@ -26,6 +26,7 @@
      --time 12  --loop 0           the moment the flock is at, in seconds, and the length of the loop that moment belongs to
                                    (0 = no loop). The same options draw the same picture again: a still at --time 3 is
                                    the frame three seconds into a video with the same settings.
+                                   speed --birds 60 measures a frame with the flock in it, and the same frame without.
    Video and frames
      --seconds 20  --fps 30
      --run day | dawn | dusk       or  --from 16.5 --to 20
@@ -163,10 +164,41 @@ function runOf(a, scene) {
   return { from: scene.hour, to: scene.hour + 24, label: 'day' };
 }
 
+/* What a frame with a flock in it costs: a day's run, mid-morning to mid-afternoon, drawn with the birds and then
+   without them. Each frame is a thirtieth of a second after the last, so the flock takes one step a frame. */
+const BIRD_SPEED = `(function (o) {
+  var Sky = TBASky, GL = TBASkyGL, out = [];
+  o.sizes.forEach(function (sz) {
+    var c = document.createElement('canvas'); c.width = sz[0]; c.height = sz[1];
+    var view = GL.create(c, { preserve: true });
+    if (view.kind !== 'webgl') { out.push({ size: sz, error: 'no WebGL: ' + GL.lastError }); return; }
+    var gl = view.gl, px = new Uint8Array(4), n = o.frames, i, row = { size: sz };
+    [['flock', Sky.merge(Sky.LOOKS.tba, o.look)], ['bare', Sky.LOOKS.tba]].forEach(function (run) {
+      function scene(i) { return { hour: 9 + 6 * i / n, time: i / 30, look: run[1], view: { compass: 180 } }; }
+      function one(i) { var U = Sky.frame(scene(i), sz[0], sz[1], i); view.draw(U); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px); return U; }
+      for (i = 0; i < 20; i++) one(i);
+      var shown = 0, t0 = performance.now(); for (i = 0; i < n; i++) { var U = one(i); shown += U.birds ? U.birds.count : 0; } var t1 = performance.now();
+      for (i = 0; i < n; i++) Sky.frame(scene(i), sz[0], sz[1], i); var t2 = performance.now();
+      row[run[0]] = { ms: (t1 - t0) / n, prepareMs: (t2 - t1) / n, birds: shown / n };
+    });
+    out.push(row);
+  });
+  var probe = document.createElement('canvas').getContext('webgl'), dbg = probe && probe.getExtension('WEBGL_debug_renderer_info');
+  return { results: out, gpu: dbg ? probe.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : 'unknown' };
+})`;
+
 const CHECK = `(function () {
   var Sky = TBASky, GL = TBASkyGL, out = [];
   var scenes = [{ hour: 12 }, { hour: 6.05 }, { hour: 18.3, view: { compass: 270 } }, { hour: 18.3, view: { heading: 0 } }, { hour: 19.1, view: { heading: 180 } }, { hour: 0.5 },
     { hour: 17.7, view: { heading: 0, horizon: 0.8, top: 60 } }, { hour: 18.2, view: { mode: 'dome' } }, { hour: 9, view: { mode: 'dome' } }, { hour: 5.6, look: 'measured', view: { heading: 90 } },
+    /* the birds, larger than they are meant to be so that the small test picture shows their strokes: a morning flock, a moment
+       of a short loop at dusk, the disc, a horizon inside the frame, many at their own small size, a glide in the measured look */
+    { hour: 8, time: 12.3, look: Sky.merge(Sky.LOOKS.tba, { birds: 60, birdSize: 3 }), view: { compass: 90 } },
+    { hour: 18.4, time: 5.1, timeLoop: 8, look: Sky.merge(Sky.LOOKS.tba, { birds: 40, birdSize: 4, birdActivity: 1 }), view: { compass: 270 } },
+    { hour: 10, time: 30, look: Sky.merge(Sky.LOOKS.tba, { birds: 80, birdSize: 3 }), view: { mode: 'dome' } },
+    { hour: 17, time: 71.7, look: Sky.merge(Sky.LOOKS.tba, { birds: 50, birdSize: 3.5, birdSeed: 7 }), view: { heading: 0, horizon: 0.8, top: 60 } },
+    { hour: 12, time: 3, look: Sky.merge(Sky.LOOKS.tba, { birds: 200 }), view: { compass: 180 } },
+    { hour: 6.6, time: 200, look: Sky.merge(Sky.LOOKS.measured, { birds: 30, birdSize: 4, birdActivity: 0 }), view: { compass: 90 } },
     /* the stars: a full night, streaks, shimmer at some moment, the disc, a horizon inside the frame, the first stars of dusk */
     { hour: 23, time: 3.7, view: { compass: 0 } }, { hour: 2, trail: 0.05, view: { compass: 90 } }, { hour: 22, view: { mode: 'dome' } },
     { hour: 21, time: 11.2, trail: 0.01, view: { compass: 180, horizon: 0.8, top: 60 } }, { hour: 19.1, time: 0.4, view: { compass: 270 } }];
@@ -187,6 +219,12 @@ const CHECK = `(function () {
     }
     out.push({ scene: scene, max: Math.round(max * 100) / 100, mean: Math.round(sum / (W * H * 3) * 1000) / 1000, over2: over2, dots: U.stars ? U.stars.count : 0 });
     var done = gl.getExtension('WEBGL_lose_context'); if (done) done.loseContext();     // a browser keeps only so many contexts alive
+    /* how many pixels the birds change, so that a frame without them cannot pass for agreement */
+    if (scene.look && scene.look.birds) {
+      var flock = U.birds, marked = 0; U.birds = null; var bare = Sky.render(U, null); U.birds = flock;
+      for (o = 0; o < W * H * 4; o += 4) if (bare[o] !== ref[o] || bare[o + 1] !== ref[o + 1] || bare[o + 2] !== ref[o + 2]) marked++;
+      out[out.length - 1].birds = (flock ? flock.count : 0) + ' birds in ' + marked + ' pixels'; out[out.length - 1].marked = marked;
+    }
   });
   var probe = document.createElement('canvas').getContext('webgl'), dbg = probe && probe.getExtension('WEBGL_debug_renderer_info');
   return { results: out, gpu: dbg ? probe.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : 'unknown', uniformVectors: probe ? probe.getParameter(probe.MAX_FRAGMENT_UNIFORM_VECTORS) : 0 };
@@ -221,7 +259,21 @@ async function main() {
     let worst = 0;
     r.results.forEach(x => { console.log('  ' + JSON.stringify(x.scene) + '  ' + (x.error || 'largest difference ' + x.max + ' of 255, mean ' + x.mean + ', pixels off by more than 2: ' + x.over2 + (x.dots ? ' (' + x.dots + ' star dots)' : ''))); worst = Math.max(worst, x.error ? 999 : x.max); });
     console.log(worst <= 2 ? '  The graphics card draws the reference picture.' : '  DIFFERENT from the reference: look into it.');
+    const flocks = r.results.filter(x => x.birds !== undefined), bare = flocks.filter(x => !x.marked);
+    if (flocks.length) console.log('  The birds in those pictures: ' + flocks.map(x => x.birds).join('; ') + (bare.length ? '. A SCENE THAT ASKS FOR BIRDS SHOWS NONE: look into it.' : '.'));
+    if (bare.length) worst = 999;
     process.exitCode = worst <= 2 ? 0 : 1;
+    return;
+  }
+  if (cmd === 'speed' && a.birds !== undefined) {       // speed --birds 60: the cost of a frame with a flock in it, and of the same frame without
+    const size = sizeOf(a.size || 'phone'), look = {};
+    Object.keys(BIRDS).forEach(k => { if (a[k] !== undefined) look[BIRDS[k]] = a[k] === true ? 60 : +a[k]; });
+    const r = await withPage('render.html#' + encodeURIComponent(JSON.stringify({ items: [] })), null, { outDir: path.join(ROOT, 'out') },
+      page => page.evaluate(BIRD_SPEED + '(' + JSON.stringify({ sizes: [[size.width, size.height], [Math.round(size.width / 2), Math.round(size.height / 2)], [Math.round(size.width / 3), Math.round(size.height / 3)]], frames: +(a.frames || 300), look }) + ')'));
+    console.log('  graphics card: ' + r.gpu + '; a day with ' + look.birds + ' birds in it, 09:00 to 15:00, one step of the flock a frame');
+    r.results.forEach(x => console.log('  ' + x.size[0] + ' x ' + x.size[1] + ': ' + (x.error || x.flock.ms.toFixed(2) + ' ms a frame with the birds (' + Math.round(x.flock.birds) + ' in the picture), of that ' + x.flock.prepareMs.toFixed(3) +
+      ' ms the arithmetic before drawing. Without them: ' + x.bare.ms.toFixed(2) + ' ms, of that ' + x.bare.prepareMs.toFixed(3) + ' ms')));
+    console.log('  This is this machine. A phone is several times slower: measure there before animating at full size.');
     return;
   }
   if (cmd === 'speed') {

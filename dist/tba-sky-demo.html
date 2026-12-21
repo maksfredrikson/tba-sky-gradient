@@ -966,9 +966,9 @@ input[type="range"]:not(.scrub)::-moz-range-thumb { width: 14px; height: 14px; b
      clock that runs on costs one step a step.
 
      How a round closes. A flock does not come back to where it was, so two things are done. What drives it repeats
-     with the round: the wandering point's path, each bird's gusts, its wing beats. And over the last BIRD_EASE
-     seconds of the round (all of a shorter one) each bird is eased from where this round has taken it to where it
-     was at the same moment of the lead-in to the round. Position and heading meet exactly: the frame after the last
+     with the round: the wandering point's path, each bird's gusts, its wing beats. And over the last stretch of the
+     round (a fifth of it, 20 to 48 seconds; all of a shorter one) each bird is eased from where this round has taken
+     it to where it was at the same moment of the lead-in to the round. Position and heading meet exactly: the frame after the last
      is the first. During the easing the birds are not strictly following the three rules.
 
      birds(U) -> { count, data, clip, live }, or null when there is nothing to draw. BIRD.numbers numbers a bird: seven
@@ -978,8 +978,8 @@ input[type="range"]:not(.scrub)::-moz-range-thumb { width: 14px; height: 14px; b
   var BIRD_MOST = 400;         // more birds than this are not flown
   var BIRD_SPAN = 0.016;       // a wingspan at birdSize 1, in the flock's unit (the frame's shorter side), at the middle distance
   var BIRD_ROUND = 240;        // seconds: the length of the flock's round when the scene has no loop
-  var BIRD_EASE = 20;          // seconds at the end of a round over which each bird is eased back to where the round began
-  var BIRD_LEAD = 12;          // seconds the flock flies before the lead-in to a round begins, to settle
+  var BIRD_EASE = [20, 48];    // seconds at the end of a round over which each bird is eased back to where the round began: a fifth of the round, within these
+  var BIRD_LEAD = 10;          // seconds the flock flies before the lead-in to a round begins, to settle
   var BIRD_HZ = 30;            // steps a second (about: a round is a whole number of steps)
   var BIRD_KEEP = 300;         // steps between the states that are kept to start again from
   var BIRD_FAR = 1.5;          // the camera: how far the middle of the flock's range is, in units
@@ -1091,25 +1091,25 @@ input[type="range"]:not(.scrub)::-moz-range-thumb { width: 14px; height: 14px; b
   /* A flock: everything that is fixed for one shape of frame, one set of settings and one length of round. */
   function flockMake(dome, A, B, n, near, act, seed, L) {
     var TAU = 2 * Math.PI, rnd = birdRandom(Math.imul(seed | 0, 0x9E3779B1) ^ BIRD_SEED), span = BIRD_SPAN * near, i, j;
-    var K = Math.max(8, Math.round(L * BIRD_HZ)), dt = L / K, KF = Math.min(K, Math.max(1, Math.round(BIRD_EASE / dt)));
+    var K = Math.max(8, Math.round(L * BIRD_HZ)), dt = L / K, KF = Math.min(K, Math.max(1, Math.round(clamp(L / 5, BIRD_EASE[0], BIRD_EASE[1]) / dt)));
     var S = { dome: dome, A: A, B: B, n: n, L: L, K: K, dt: dt, KF: KF, k0: -(KF + Math.round(BIRD_LEAD / dt)), span: span, far: BIRD_FAR, deep: BIRD_DEEP };
     /* how they fly, in wingspans and seconds */
     S.near = 6 * span;                          // a bird goes by the birds within this distance ...
     S.apart = 2.6 * span;                       // ... and keeps about this far from each of them (each bird has its own measure of it)
     S.push = 7 * span;                          // how hard two birds that touch push apart, units a second squared
     S.together = 0.05; S.same = 0.45;           // towards the middle of the birds near it; towards their heading
-    S.follow = 0.11; S.followSame = 0.3;        // towards the wandering point; towards its heading
+    S.follow = 0.11; S.followSame = 0.4;        // towards the wandering point; towards its heading
     S.followLevel = 5;                          // the pull towards the point's height is this much stronger: a flock is wider than it is tall
     S.gust = (0.55 + 0.9 * act) * span;
     S.level = 1.2; S.pace = 1.6;                // how fast climbing and sinking die away; how fast a bird returns to its own speed
-    S.wall = 8 * span; S.margin = Math.max(3 * span, 0.04);
+    S.margin = Math.max(4 * span, 0.05);        // how near an edge of the frame a bird starts to turn back
     S.g = 10 * span;                            // the pull of the Earth, which sets how far a turn banks a bird
     /* how far the flock reaches from its middle, about (the cube root of the number, by Newton); then where the
        wandering point may go */
     var root = Math.sqrt(Math.sqrt(n)) || 1;
     for (i = 0; i < 40; i++) root = (2 * root + n / (root * root)) / 3;
-    var reach = span * (1.7 * root + 1.5), far = S.far, deep = S.deep;
-    S.followFar = 0.8 * reach;                  // beyond this distance the pull stops growing
+    var reach = span * (1.7 * root + 1.5) * (1 + 0.35 * act), far = S.far, deep = S.deep;
+    S.followFar = 0.8 * reach;                  // a bird farther from the wandering point than this is left behind, and hurries
     /* the room the wandering point has, as the camera sees it at the middle distance: `wide` to either side of the
        middle (the disc: from its middle), from `mid - high` to `mid + high` above the horizon, `deep` towards and away */
     var seen = reach * far / (far - 0.85 * deep);
@@ -1131,7 +1131,8 @@ input[type="range"]:not(.scrub)::-moz-range-thumb { width: 14px; height: 14px; b
       S.wheels++;
     }
     S.speed = S.path.length / L;
-    S.most = (2.6 + 3.4 * act) * span;         // no harder a turn of its own than a bird makes
+    S.most = (2.6 + 3.4 * act) * span;         // no harder a turn of its own than a bird makes ...
+    S.wall = 2.5 * S.most;                     // ... but this hard back from an edge of the frame, at the edge itself
     /* each bird: its size, its own speed, how much room it wants, how keenly it follows, its gusts, its wing beat,
        when it beats and when it glides. Every rate is a whole number of turns in a round. */
     S.size = new Float64Array(n); S.fast = new Float64Array(n); S.room = new Float64Array(n); S.keen = new Float64Array(n);
@@ -1202,13 +1203,13 @@ input[type="range"]:not(.scrub)::-moz-range-thumb { width: 14px; height: 14px; b
       /* what a bird chooses to do: stay together, fly the same way ... */
       if (c > 0) { ax = (S.together * sumP[i3] + S.same * sumV[i3]) / c; ay = (S.together * sumP[i3 + 1] + S.same * sumV[i3 + 1]) / c; az = (S.together * sumP[i3 + 2] + S.same * sumV[i3 + 2]) / c; }
       /* ... follow the wandering point ... */
-      var tx = T[0] - x, ty = T[1] - y, tz = T[2] - z, away = Math.sqrt(tx * tx + ty * ty + tz * tz) + 1e-9, pull = S.follow * S.keen[i] * Math.min(1, 3 * S.followFar / away);
+      var tx = T[0] - x, ty = T[1] - y, tz = T[2] - z, away = Math.sqrt(tx * tx + ty * ty + tz * tz) + 1e-9, pull = S.follow * S.keen[i];
       ax += tx * pull + (T[3] - vx) * S.followSame; ay += ty * pull + (T[4] - vy) * S.followSame; az += tz * pull * S.followLevel + (T[5] - vz) * S.followSame;
       /* ... its own gusts: a slow drift through the flock, and quicker ones ... */
       var R3 = S.gustRate, G = S.gustAt, g9 = i * 9, g0 = R3[i * 3] * t, g1 = R3[i * 3 + 1] * t, g2 = R3[i * 3 + 2] * t;
-      ax += gust * (0.5 * birdSin(g0 + G[g9]) + birdSin(g1 + G[g9 + 3]) + 0.6 * birdSin(g2 + G[g9 + 6]));
-      ay += gust * (0.5 * birdSin(g0 + G[g9 + 1]) + birdSin(g1 + G[g9 + 4]) + 0.6 * birdSin(g2 + G[g9 + 7]));
-      az += 0.3 * gust * (0.5 * birdSin(g0 + G[g9 + 2]) + birdSin(g1 + G[g9 + 5]) + 0.6 * birdSin(g2 + G[g9 + 8]));
+      ax += gust * (0.35 * birdSin(g0 + G[g9]) + birdSin(g1 + G[g9 + 3]) + 0.6 * birdSin(g2 + G[g9 + 6]));
+      ay += gust * (0.35 * birdSin(g0 + G[g9 + 1]) + birdSin(g1 + G[g9 + 4]) + 0.6 * birdSin(g2 + G[g9 + 7]));
+      az += 0.3 * gust * (0.35 * birdSin(g0 + G[g9 + 2]) + birdSin(g1 + G[g9 + 5]) + 0.6 * birdSin(g2 + G[g9 + 8]));
       /* ... and level flight: no more of all that than a bird turns of its own accord */
       az -= S.level * vz;
       var am = Math.sqrt(ax * ax + ay * ay + az * az);
