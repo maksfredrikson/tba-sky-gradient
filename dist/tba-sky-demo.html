@@ -197,6 +197,15 @@ input[type="range"]:not(.scrub)::-moz-range-thumb { width: 14px; height: 14px; b
     </section>
 
     <section>
+      <h2>Birds</h2>
+      <label class="check" for="birds-on"><input id="birds-on" type="checkbox"> A flock of birds</label>
+      <div class="row"><label for="birds">How many</label><input id="birds" type="range" min="5" max="150" step="5"><span class="val" id="birds-v"></span></div>
+      <div class="row"><label for="birdSize">How near</label><input id="birdSize" type="range" min="0.5" max="3" step="0.05"><span class="val" id="birdSize-v"></span></div>
+      <div class="row"><label for="birdActivity">How lively</label><input id="birdActivity" type="range" min="0" max="1" step="0.01"><span class="val" id="birdActivity-v"></span></div>
+      <p class="note" id="birds-note"></p>
+    </section>
+
+    <section>
       <h2>Look</h2>
       <div class="chips" id="looks">
         <button class="chip" type="button" data-look="tba">TBA</button>
@@ -2066,6 +2075,7 @@ input[type="range"]:not(.scrub)::-moz-range-thumb { width: 14px; height: 14px; b
   var state = {
     hour: 17.5, latitude: 40, dayOfYear: 80,
     playing: !reduce, loop: 'day', seconds: 60, linger: true,
+    flock: { on: false, birds: 40, birdSize: 1, birdActivity: 0.4 },
     size: 'phone', lookName: 'tba', facing: 'W', transparent: true,
     look: Sky.merge(Sky.LOOK, Sky.LOOKS.tba),
     view: { mode: 'window', heading: 0, compass: 270, span: 40, top: 90, horizon: 1, curve: 1.5 }
@@ -2077,7 +2087,24 @@ input[type="range"]:not(.scrub)::-moz-range-thumb { width: 14px; height: 14px; b
   if (renderer.kind === 'cpu') renderer.scale = 0.2;
 
   function sizeNow() { var i; for (i = 0; i < Ex.SIZES.length; i++) if (Ex.SIZES[i].id === state.size) return Ex.SIZES[i]; return Ex.SIZES[0]; }
-  function scene() { return { hour: state.hour, latitude: state.latitude, dayOfYear: state.dayOfYear, look: state.look, view: state.view }; }
+  /* The birds are a layer of their own: their settings stay when the colour look changes, and they fly on the page's
+     own clock. With a flock in the sky a scene carries the moment on screen, so that a saved still shows the same birds. */
+  var flying = false, flockTime = 0, flockNote = null;
+  function flockIntoLook() {
+    var f = state.flock;
+    state.look.birds = f.on ? f.birds : 0; state.look.birdSize = f.on ? f.birdSize : Sky.LOOK.birdSize; state.look.birdActivity = f.on ? f.birdActivity : Sky.LOOK.birdActivity;
+  }
+  function flockSeen(U) {
+    var text = !state.flock.on ? 'Off until the box is ticked, or a slider here is moved. A far flock, dark against the sky\u2019s own light.'
+      : !U.birds ? 'It is too dark for them at this hour. They come back with the light.'
+      : 'They take their tone from the sky behind them and go with the last light. A saved video flies a round of its own that closes with the loop.' + (reduce ? ' Your system asks for less motion, so they stand still.' : '');
+    if (text !== flockNote) { flockNote = text; $('birds-note').textContent = text; }
+  }
+  function scene() {
+    var s = { hour: state.hour, latitude: state.latitude, dayOfYear: state.dayOfYear, look: state.look, view: state.view };
+    if (state.look.birds > 0) s.time = flockTime;
+    return s;
+  }
   /* the same scene with only what differs from the defaults: short enough to paste into a message or a command */
   function sceneBrief() {
     var look = {}, k;
@@ -2115,6 +2142,7 @@ input[type="range"]:not(.scrub)::-moz-range-thumb { width: 14px; height: 14px; b
     $('clock').textContent = clock(state.hour);
     $('phase').textContent = Sky.phase(sun.elevation, sun.rising);
     $('sun').textContent = 'sun ' + Math.abs(sun.elevation).toFixed(1) + '° ' + (sun.elevation >= 0 ? 'up' : 'below the horizon');
+    flying = !reduce && !!U.birds && U.birds.live; flockTime = s.time; flockSeen(U);
     var slider = $('hour');
     if (document.activeElement !== slider || state.playing) slider.value = state.hour;
   }
@@ -2168,6 +2196,7 @@ input[type="range"]:not(.scrub)::-moz-range-thumb { width: 14px; height: 14px; b
     } else passed = 0;
     if (shimmering && now - lastDraw > 30) dirty = true;      // the stars alone: about thirty pictures a second is plenty
     if (stripDirty) { stripDirty = false; drawStrip(); }
+    if (flying && now - lastDraw > 30) dirty = true;          // the birds alone: about thirty pictures a second is plenty
     if (dirty) { dirty = false; draw(now); fpsFrames++; }
     if (now - fpsSince > 1000) {
       var kind = renderer.kind === 'webgl' ? 'drawn on the graphics card' : 'drawn without a graphics card, at reduced detail';
@@ -2188,6 +2217,10 @@ input[type="range"]:not(.scrub)::-moz-range-thumb { width: 14px; height: 14px; b
     ['horizon', function () { return state.view.horizon; }, function (v) { state.view.horizon = v; }, function (v) { return Math.round(v * 100) + '%'; }],
     ['curve', function () { return state.view.curve; }, function (v) { state.view.curve = v; }, function (v) { return v.toFixed(2); }]
   ];
+  /* the birds: moving one of their sliders switches them on */
+  [['birds', function (v) { return String(v); }], ['birdSize', function (v) { return v.toFixed(2) + ' \u00d7'; }], ['birdActivity', function (v) { return v.toFixed(2); }]].forEach(function (b) {
+    SLIDERS.push([b[0], function () { return state.flock[b[0]]; }, function (v) { state.flock[b[0]] = v; state.flock.on = true; }, b[1]]);
+  });
   ['exposure', 'saturation', 'teal', 'glow', 'duskContrast', 'dayContrast', 'nightKey', 'stars', 'twinkle', 'starSize', 'grain'].forEach(function (key) {
     SLIDERS.push([key, function () { return state.look[key]; }, function (v) { state.look[key] = v; state.lookName = ''; },
       function (v) { return key === 'exposure' ? (v > 0 ? '+' : '') + v.toFixed(2) : key === 'nightKey' || key === 'grain' ? v.toFixed(3) : v.toFixed(2); }]);
@@ -2195,6 +2228,7 @@ input[type="range"]:not(.scrub)::-moz-range-thumb { width: 14px; height: 14px; b
   function refresh() {
     SLIDERS.forEach(function (s) { $(s[0]).value = s[1](); $(s[0] + '-v').textContent = s[3](+s[1]()); });
     $('mesopic').checked = state.look.mesopic > 0.5; $('dither').checked = state.look.dither > 0.5;
+    flockIntoLook(); $('birds-on').checked = state.flock.on;
     $('size').value = state.size; $('mode').value = state.view.mode; $('facing').value = state.facing;
     $('loop').value = state.loop; $('speed').value = String(state.seconds); $('linger').checked = state.linger;
     $('speed').disabled = $('linger').disabled = state.loop === 'hold';
@@ -2208,6 +2242,7 @@ input[type="range"]:not(.scrub)::-moz-range-thumb { width: 14px; height: 14px; b
   SLIDERS.forEach(function (s) { $(s[0]).addEventListener('input', function () { s[2](+this.value); refresh(); }); });
   $('mesopic').addEventListener('change', function () { state.look.mesopic = this.checked ? 1 : 0; state.lookName = ''; refresh(); });
   $('dither').addEventListener('change', function () { state.look.dither = this.checked ? 1 : 0; state.lookName = ''; refresh(); });
+  $('birds-on').addEventListener('change', function () { state.flock.on = this.checked; refresh(); });
   Ex.SIZES.forEach(function (s) { var o = document.createElement('option'); o.value = s.id; o.textContent = s.name + ', ' + s.width + ' × ' + s.height; $('size').appendChild(o); });
   $('size').addEventListener('change', function () { state.size = this.value; layout(); });
   $('mode').addEventListener('change', function () { state.view.mode = this.value; refresh(); });
@@ -2297,7 +2332,10 @@ input[type="range"]:not(.scrub)::-moz-range-thumb { width: 14px; height: 14px; b
     var p = prepared(), list = Sky.stops(p.sky, state.view, 16, p.sun.azimuth).map(function (s) { return { offset: Math.round(s.offset * 1000) / 1000, color: s.hex }; });
     copy(JSON.stringify(list), 'The 16 gradient stops for ' + clock(state.hour));
   });
-  $('copy-scene').addEventListener('click', function () { copy(JSON.stringify(sceneBrief()), 'The settings'); });
+  $('copy-scene').addEventListener('click', function () {
+    var brief = sceneBrief(); if (state.look.birds > 0) brief.time = Math.round(flockTime * 100) / 100;      // the birds move: this is the moment on screen
+    copy(JSON.stringify(brief), 'The settings');
+  });
 
   /* ---------- start ---------- */
   rebuildPace(); refresh(); layout();
