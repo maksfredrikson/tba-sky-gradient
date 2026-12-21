@@ -728,6 +728,7 @@
   var BIRD_KEEP = 300;         // steps between the states that are kept to start again from
   var BIRD_FAR = 1.5;          // the camera: how far the middle of the flock's range is, in units
   var BIRD_DEEP = 0.42;        // ... and how far that range reaches to either side of the middle, towards and away
+  var BIRD_WHEEL = 16;         // the narrowest wheel the flock flies, in wingspans across
   var BIRD_SEED = 20261221;
   var BIRD_TONE = 0.05;        // a bird's own light against the sky's behind it: a dark shape, not a black one
   var BIRD_GREY = 0.35;        // how much of the sky's colour that dark shape loses
@@ -739,11 +740,14 @@
   var BIRD_NUM = 24;           // numbers a bird in the list: see above
   var BIRD_SEGS = [0, 1, 1, 2, 2, 3, 3, 4, 5, 6];      // the five strokes: which two points each joins ...
   var BIRD_RADS = [0, 1, 1, 2, 2, 3, 3, 4, 5, 5];      // ... and which half-widths it has at its two ends
+  var BIRD_TAIL = 0.35;        // the body's stroke narrows to this share of its half-width at the tail
   var FLOCKS = [];             // the flocks flown lately, the last used first
 
   function birdRandom(seed) {
     var s = (seed | 0) || 1;
-    return function () { s ^= s << 13; s ^= s >>> 17; s ^= s << 5; return (s >>> 0) / 4294967296; };
+    function next() { s ^= s << 13; s ^= s >>> 17; s ^= s << 5; return (s >>> 0) / 4294967296; }
+    next.state = function (to) { if (to !== undefined) s = to; return s; };
+    return next;
   }
 
   /* Where the frame puts its birds. The camera stands where the viewer is. In a window it looks level, straight
@@ -759,68 +763,71 @@
     return { dome: false, unit: unit, cx: W / 2, cy: v.horizon * H, A: W / unit, B: v.horizon * H / unit, edge: v.horizon * H };
   }
 
+  /* Sine and cosine for the flock, from additions, multiplications and divisions alone. A flock magnifies the
+     smallest difference, and the sine a browser has may differ from another browser's in its last digit; these do
+     not, so the flock is the same on every machine. Good to nine places, which is far more than a flock needs. */
+  function birdSin(x) {
+    x -= 6.283185307179586 * Math.floor(x / 6.283185307179586 + 0.5);
+    if (x > 1.5707963267948966) x = 3.141592653589793 - x; else if (x < -1.5707963267948966) x = -3.141592653589793 - x;
+    var q = x * x;
+    return x * (1 - q / 6 * (1 - q / 20 * (1 - q / 42 * (1 - q / 72 * (1 - q / 110 * (1 - q / 156 * (1 - q / 210)))))));
+  }
+  function birdCos(x) { return birdSin(x + 1.5707963267948966); }
+
   /* The path of the point the flock follows: a closed curve, flown once a round at an even speed.
-     A few harmonics of the round on each axis: one or more wheels in the level plane, each a little different from
-     the last, whose place drifts slowly; and slow climbs and descents. Its size is set so that its length is what
-     the flock flies in a round. */
+     It is made of wheels in the level plane, all turned the same way: each a little wider or narrower than the
+     last, round a middle that drifts slowly through the room the flock has, with slow climbs and descents. Every
+     part of it is a whole number of turns in a round. The wheels' size is set so that the path is as long as the
+     flock flies in a round; if the room is too small for that, the point flies slower. */
   function flockPath(S, rnd, want) {
-    var TAU = 2 * Math.PI, terms = [[], [], []], m = S.wheels, n;
-    function add(axis, k, amp, phase, part) { terms[axis].push(k, amp, phase, part); }
-    var p0 = TAU * rnd(), way = rnd() < 0.5 ? -1 : 1, round = (55 + 60 * rnd()) * DEG;
-    if (m === 1) {                                                   // one wheel: an ellipse, a little egg-shaped
-      add(0, 1, 1, p0, 0); add(1, 1, 0.75 + 0.25 * rnd(), p0 + way * round, 0);
-      add(0, 2, 0.1, TAU * rnd(), 0); add(1, 2, 0.1, TAU * rnd(), 0);
-      add(0, 0, 1.2 * rnd() - 0.6, Math.PI / 2, 1); add(1, 0, 1.2 * rnd() - 0.6, Math.PI / 2, 1);
-    } else if (m === 2) {                                            // two: a figure of eight, turning once each way
-      add(0, 1, 1, p0, 0); add(1, 2, 0.8, 2 * p0 + (rnd() - 0.5), 0);
-      add(0, 3, 0.08, TAU * rnd(), 0); add(1, 1, 0.15, TAU * rnd(), 0);
-      add(0, 0, 0.8 * rnd() - 0.4, Math.PI / 2, 1); add(1, 0, 0.8 * rnd() - 0.4, Math.PI / 2, 1);
-    } else {                                                         // more: wheels that open, flatten and turn the other way
-      add(0, m, 1, p0, 0); add(1, m - 1, 0.9, TAU * rnd(), 0);
-      add(0, 2 * m - 1, 0.07, TAU * rnd(), 0); add(1, 2 * m + 1, 0.07, TAU * rnd(), 0);
-      add(0, 1, 0.65, TAU * rnd(), 1); add(0, 2, 0.35, TAU * rnd(), 1); add(1, 1, 0.6, TAU * rnd(), 1); add(1, 3, 0.4, TAU * rnd(), 1);
-    }
-    var zk = Math.max(1, Math.round(m / 3));
-    add(2, zk, 0.7, TAU * rnd(), 2); add(2, zk + 1, 0.3, TAU * rnd(), 2);
-    var size = 1, C = S.centre, R = S.reach;
-    /* out: x, y, z, and how fast each changes with the angle */
+    var TAU = 2 * Math.PI, m = S.wheels, B = S.box, far = S.far, i;
+    var way = rnd() < 0.5 ? -1 : 1, ph = [], egg = 0.85 + 0.15 * rnd(), ru = 0, rv = 0, du = 0, dv = 0;
+    var across = S.dome ? B.wide : Math.min(B.wide, B.deep), vAll = S.dome ? B.wide : B.deep;
+    for (i = 0; i < 12; i++) ph.push(TAU * rnd());
+    /* the climbs and descents: one or two a round, no steeper than one in four, so a short round has little of them */
+    var tall = S.dome ? B.deep : B.high, hs = Math.min(1, S.cruise * S.L / 4 / (TAU * tall * 1.5)), h0 = (1 - hs) * (1.4 * rnd() - 0.7);
+    /* out: x, y, z. u and v are the wheel, in the level plane, and h the height, each within -1..1 of the room the
+       flock has; the room is measured as the camera sees it, so it is wider where it is farther away. The wheel
+       is as round as the room lets it be, and its middle drifts along whatever room is left over. */
     function at(theta, out) {
-      for (var a = 0; a < 3; a++) {
-        var T = terms[a], v = 0, d = 0;
-        for (var i = 0; i < T.length; i += 4) {
-          var w = T[i + 3] === 0 ? size : T[i + 3] === 1 ? 1 - size : 1, ph = T[i] * theta + T[i + 2];
-          v += w * T[i + 1] * Math.sin(ph); d += w * T[i + 1] * T[i] * Math.cos(ph);
-        }
-        out[a] = C[a] + R[a] * v; out[a + 3] = R[a] * d;
-      }
+      var r = 1 + (m > 1 ? 0.12 * birdSin(theta + ph[0]) + 0.06 * birdSin(2 * theta + ph[1]) : 0.07 * birdSin(theta + ph[0])), w = m * theta + ph[2];
+      var u = du * (0.7 * birdSin(theta + ph[3]) + 0.3 * birdSin(2 * theta + ph[4])) + ru * r * birdSin(w);
+      var v = dv * (0.7 * birdSin(theta + ph[5]) + 0.3 * birdSin(2 * theta + ph[6])) + rv * r * egg * way * birdCos(w);
+      var h = h0 + hs * (0.6 * birdSin(theta + ph[7]) + 0.3 * birdSin(2 * theta + ph[8]) + 0.1 * birdSin(3 * theta + ph[9]));
+      if (S.dome) { out[2] = far + B.deep * h; out[0] = B.wide * u * out[2] / far; out[1] = B.wide * v * out[2] / far; }
+      else { out[1] = far + B.deep * v; out[0] = B.wide * u * out[1] / far; out[2] = (B.mid + B.high * h) * out[1] / far; }
     }
-    var M = 96 * (m + 1), cum = new Float64Array(M + 1), p = [0, 0, 0, 0, 0, 0];
-    function measure() {
-      var x, y, z, len = 0, i;
-      at(0, p); x = p[0]; y = p[1]; z = p[2];
-      for (i = 1; i <= M; i++) {
-        at(TAU * i / M, p);
-        len += Math.sqrt((p[0] - x) * (p[0] - x) + (p[1] - y) * (p[1] - y) + (p[2] - z) * (p[2] - z));
-        cum[i] = len; x = p[0]; y = p[1]; z = p[2];
+    var M = 128 * (m + 1), cum = new Float64Array(M + 1), pts = new Float64Array((M + 1) * 3), p = [0, 0, 0], size = 0.5;
+    function measure(s) {
+      var len = 0, j;
+      size = s; ru = s * across / B.wide; rv = s * across / vAll;
+      du = m > 1 ? Math.min(1 - 1.18 * ru, 0.3 * m * ru) : 0; dv = m > 1 ? Math.min(1 - 1.18 * rv, 0.3 * m * rv) : 0;      // a single wheel stays where it is
+      for (j = 0; j <= M; j++) {
+        at(TAU * j / M, p); pts[j * 3] = p[0]; pts[j * 3 + 1] = p[1]; pts[j * 3 + 2] = p[2];
+        if (j) { len += Math.sqrt((p[0] - pts[j * 3 - 3]) * (p[0] - pts[j * 3 - 3]) + (p[1] - pts[j * 3 - 2]) * (p[1] - pts[j * 3 - 2]) + (p[2] - pts[j * 3 - 1]) * (p[2] - pts[j * 3 - 1])); cum[j] = len; }
       }
       return len;
     }
-    var full = measure();
-    if (full > want) {                                               // too long at full size: a smaller figure, found by halving
-      var lo = 0.02, hi = 1;
-      for (n = 0; n < 18; n++) { size = (lo + hi) / 2; if (measure() > want) hi = size; else lo = size; }
-      size = lo;
+    var lo = 0.06, hi = 0.74;
+    if (measure(hi) > want) { for (i = 0; i < 20; i++) { var mid = (lo + hi) / 2; if (measure(mid) > want) hi = mid; else lo = mid; } }
+    else lo = hi;
+    var length = measure(lo), bend = 0;
+    /* the sharpest turn on it: how far the heading swings from one stretch to the next, for the length flown */
+    for (i = 1; i < M; i++) {
+      var ax = pts[i * 3] - pts[i * 3 - 3], ay = pts[i * 3 + 1] - pts[i * 3 - 2], az = pts[i * 3 + 2] - pts[i * 3 - 1], bx = pts[i * 3 + 3] - pts[i * 3], by = pts[i * 3 + 4] - pts[i * 3 + 1], bz = pts[i * 3 + 5] - pts[i * 3 + 2];
+      var la = Math.sqrt(ax * ax + ay * ay + az * az), lb = Math.sqrt(bx * bx + by * by + bz * bz), cx = ay * bz - az * by, cy = az * bx - ax * bz, cz = ax * by - ay * bx;
+      var turn = Math.sqrt(cx * cx + cy * cy + cz * cz) / Math.max(la * lb, 1e-18) / Math.max((la + lb) / 2, 1e-12);
+      if (turn > bend) bend = turn;
     }
-    var length = measure();
     return {
-      length: length, size: size,
-      /* where the point is at time t, and its velocity: out = x, y, z, vx, vy, vz */
+      length: length, size: size, bend: bend,
+      /* where the point is at time t, and its velocity: out = x, y, z, vx, vy, vz. Between two of the path's points
+         it flies straight; they are close enough for that never to show. */
       at: function (t, L, out) {
-        var u = t / L, s = (u - Math.floor(u)) * length, lo = 0, hi = M, speed = length / L;
-        while (hi - lo > 1) { var mid = (lo + hi) >> 1; if (cum[mid] <= s) lo = mid; else hi = mid; }
-        at(TAU * (lo + (s - cum[lo]) / Math.max(cum[lo + 1] - cum[lo], 1e-12)) / M, out);
-        var d = Math.sqrt(out[3] * out[3] + out[4] * out[4] + out[5] * out[5]) || 1;
-        out[3] *= speed / d; out[4] *= speed / d; out[5] *= speed / d;
+        var u = t / L, s = (u - Math.floor(u)) * length, a = 0, b = M, speed = length / L;
+        while (b - a > 1) { var mid = (a + b) >> 1; if (cum[mid] <= s) a = mid; else b = mid; }
+        var seg = Math.max(cum[a + 1] - cum[a], 1e-12), f = (s - cum[a]) / seg, o = a * 3;
+        for (var c = 0; c < 3; c++) { out[c] = pts[o + c] + (pts[o + 3 + c] - pts[o + c]) * f; out[c + 3] = (pts[o + 3 + c] - pts[o + c]) / seg * speed; }
       }
     };
   }
@@ -831,56 +838,67 @@
     var K = Math.max(8, Math.round(L * BIRD_HZ)), dt = L / K, KF = Math.min(K, Math.max(1, Math.round(BIRD_EASE / dt)));
     var S = { dome: dome, A: A, B: B, n: n, L: L, K: K, dt: dt, KF: KF, k0: -(KF + Math.round(BIRD_LEAD / dt)), span: span, far: BIRD_FAR, deep: BIRD_DEEP };
     /* how they fly, in wingspans and seconds */
-    S.near = 7.5 * span;                        // a bird goes by the birds within this distance ...
-    S.apart = 3.6 * span;                       // ... and keeps this far from each of them
-    S.push = 16 * span;                         // how hard two birds that touch push apart, units a second squared
-    S.together = 0.1; S.same = 0.8;             // towards the middle of the birds near it; towards their heading
-    S.follow = 0.16; S.followSame = 0.35;       // towards the wandering point; towards its heading
-    S.followFar = 9 * span;                     // beyond this distance the pull stops growing
-    S.followLevel = 2.5;                        // the pull towards the point's height is this much stronger: a flock is wider than it is tall
-    S.gust = (0.5 + 1.3 * act) * span;
-    S.level = 1; S.pace = 1.6;                  // how fast climbing and sinking die away; how fast a bird returns to its own speed
+    S.near = 6 * span;                          // a bird goes by the birds within this distance ...
+    S.apart = 2.6 * span;                       // ... and keeps about this far from each of them (each bird has its own measure of it)
+    S.push = 7 * span;                          // how hard two birds that touch push apart, units a second squared
+    S.together = 0.05; S.same = 0.45;           // towards the middle of the birds near it; towards their heading
+    S.follow = 0.11; S.followSame = 0.3;        // towards the wandering point; towards its heading
+    S.followLevel = 5;                          // the pull towards the point's height is this much stronger: a flock is wider than it is tall
+    S.gust = (0.55 + 0.9 * act) * span;
+    S.level = 1.2; S.pace = 1.6;                // how fast climbing and sinking die away; how fast a bird returns to its own speed
     S.wall = 8 * span; S.margin = Math.max(3 * span, 0.04);
-    S.g = 7 * span;                             // the pull of the Earth, which sets how far a turn banks a bird
-    /* how far the flock reaches from its middle, about; then where the wandering point may go */
-    var reach = span * (1.9 * Math.cbrt(n) + 1.5), far = S.far, deep = S.deep;
+    S.g = 10 * span;                            // the pull of the Earth, which sets how far a turn banks a bird
+    /* how far the flock reaches from its middle, about (the cube root of the number, by Newton); then where the
+       wandering point may go */
+    var root = Math.sqrt(Math.sqrt(n)) || 1;
+    for (i = 0; i < 40; i++) root = (2 * root + n / (root * root)) / 3;
+    var reach = span * (1.7 * root + 1.5), far = S.far, deep = S.deep;
+    S.followFar = 0.8 * reach;                  // beyond this distance the pull stops growing
+    /* the room the wandering point has, as the camera sees it at the middle distance: `wide` to either side of the
+       middle (the disc: from its middle), from `mid - high` to `mid + high` above the horizon, `deep` towards and away */
+    var seen = reach * far / (far - 0.85 * deep);
     if (!dome) {
-      var ay = deep * 0.85, lowest = 0.16 * B * (far + ay) / far + 0.4 * reach, highest = (B - 0.07) * (far - ay) / far - 0.4 * reach;
+      var lowest = 0.14 * B + 0.5 * seen, highest = B - 0.06 - 0.5 * seen;
       if (highest < lowest) lowest = highest = (lowest + highest) / 2;
-      S.centre = [0, far, (lowest + highest) / 2];
-      S.reach = [Math.max(0.03, (A / 2 - 0.05) * (far - ay) / far - 0.6 * reach), ay, (highest - lowest) / 2];
+      S.box = { wide: Math.max(0.03, A / 2 - 0.04 - seen), mid: (lowest + highest) / 2, high: (highest - lowest) / 2, deep: 0.75 * deep };
       S.floor = 0.06 * B;
-    } else {
-      var az = deep * 0.6, ar = Math.max(0.03, (A / 2 - 0.05) * (far - az) / far - 0.6 * reach);
-      S.centre = [0, 0, far]; S.reach = [ar, ar, az];
-    }
-    /* the wandering point: how many wheels a round, how fast */
-    var speed = (4.6 + 3.2 * act) * span, wheel = mix(28, 11, act);
+    } else S.box = { wide: Math.max(0.03, A / 2 - 0.04 - seen), deep: 0.6 * deep };
+    /* the wandering point: how many wheels a round, how fast. A short round cannot be flown calmly: a closed path
+       turns right round at least once, so the flock flies a wheel of at least BIRD_WHEEL spans across, faster. */
+    var speed = (3.2 + 3.2 * act) * span, wheel = mix(30, 13, act);
+    var want = Math.max(speed * L, Math.PI * BIRD_WHEEL * span), rnd0 = rnd.state();
+    S.cruise = want / L;
     S.wheels = Math.max(1, Math.round(L / wheel));
-    S.path = flockPath(S, rnd, speed * L);
+    for (;;) {                                  // where the room is too small for wheels that wide, more of them
+      rnd.state(rnd0); S.path = flockPath(S, rnd, want);
+      if (S.path.length >= 0.93 * want || S.wheels >= 3 * L / wheel + 2) break;
+      S.wheels++;
+    }
     S.speed = S.path.length / L;
-    /* no harder a turn than a bird makes, unless a short round asks for a tighter wheel */
-    S.most = Math.max((2.6 + 3.4 * act) * span, 1.6 * S.speed * TAU * S.wheels / L);
-    /* each bird: its size, its own speed, its gusts, its wing beat, when it beats and when it glides.
-       Every rate is a whole number of turns in a round. */
-    S.size = new Float64Array(n); S.fast = new Float64Array(n);
-    S.gustRate = new Float64Array(n * 2); S.gustAt = new Float64Array(n * 6);
+    S.most = (2.6 + 3.4 * act) * span;         // no harder a turn of its own than a bird makes
+    /* each bird: its size, its own speed, how much room it wants, how keenly it follows, its gusts, its wing beat,
+       when it beats and when it glides. Every rate is a whole number of turns in a round. */
+    S.size = new Float64Array(n); S.fast = new Float64Array(n); S.room = new Float64Array(n); S.keen = new Float64Array(n);
+    S.gustRate = new Float64Array(n * 3); S.gustAt = new Float64Array(n * 9);
     S.beatRate = new Float64Array(n); S.beatAt = new Float64Array(n); S.restRate = new Float64Array(n * 2); S.restAt = new Float64Array(n * 2);
-    S.beats = 2.6 * (act - 0.45);
+    S.beats = 2.6 * (act - 0.3);
     function whole(hz) { return TAU * Math.max(1, Math.round(hz * L)) / L; }
     for (i = 0; i < n; i++) {
-      S.size[i] = 0.88 + 0.24 * rnd(); S.fast[i] = 0.97 + 0.06 * rnd();
-      for (j = 0; j < 2; j++) { S.gustRate[i * 2 + j] = whole(0.11 + 0.22 * rnd()); S.restRate[i * 2 + j] = whole(1 / (5 + 7 * rnd())); S.restAt[i * 2 + j] = TAU * rnd(); }
-      for (j = 0; j < 6; j++) S.gustAt[i * 6 + j] = TAU * rnd();
+      S.size[i] = 0.86 + 0.28 * rnd(); S.fast[i] = 0.96 + 0.08 * rnd();
+      S.room[i] = 0.45 + 1.1 * rnd() * rnd() + 0.35 * rnd(); S.keen[i] = 0.45 + 0.9 * rnd();
+      S.gustRate[i * 3] = whole(0.035 + 0.05 * rnd()); S.gustRate[i * 3 + 1] = whole(0.1 + 0.12 * rnd()); S.gustRate[i * 3 + 2] = whole(0.25 + 0.2 * rnd());
+      for (j = 0; j < 9; j++) S.gustAt[i * 9 + j] = TAU * rnd();
+      for (j = 0; j < 2; j++) { S.restRate[i * 2 + j] = whole(1 / (5 + 7 * rnd())); S.restAt[i * 2 + j] = TAU * rnd(); }
       S.beatRate[i] = whole(3.1 * (0.9 + 0.2 * rnd()) / Math.sqrt(S.size[i])); S.beatAt[i] = TAU * rnd();
     }
     /* the start: a loose cluster round the wandering point, flying its way */
     var first = new Float64Array(n * 7), T = S.T = new Float64Array(6);
+    S.T0 = new Float64Array(6); S.T1 = new Float64Array(6);
     S.path.at(S.k0 * dt, L, T);
     for (i = 0; i < n; i++) {
       var x, y, z;
       do { x = 2 * rnd() - 1; y = 2 * rnd() - 1; z = 2 * rnd() - 1; } while (x * x + y * y + z * z > 1);
-      first.set([T[0] + 0.8 * reach * x, T[1] + 0.8 * reach * y, T[2] + 0.4 * reach * z, T[3] * S.fast[i], T[4] * S.fast[i], T[5] * S.fast[i], 0], i * 7);
+      first.set([T[0] + 0.9 * reach * x, T[1] + 0.9 * reach * y, T[2] + 0.3 * reach * z, T[3] * S.fast[i], T[4] * S.fast[i], T[5] * S.fast[i], 0], i * 7);
     }
     S.kept = {}; S.kept[S.k0] = first;
     S.acc = new Float64Array(n * 3); S.sumP = new Float64Array(n * 3); S.sumV = new Float64Array(n * 3); S.count = new Float64Array(n);
@@ -891,12 +909,17 @@
   }
 
   /* One step: the flock at step k (a) becomes the flock at step k + 1 (b). Seven numbers a bird: where it is, its
-     velocity, how far it is banked. Nothing but a, k and what flockMake() fixed goes into it. */
+     velocity, how far it is banked. Nothing but a, k and what flockMake() fixed goes into it, and nothing in it
+     is left to a browser's own rounding: additions, multiplications, divisions and square roots only. */
   function flockStep(S, a, b, k) {
-    var n = S.n, dt = S.dt, t = k * dt, T = S.T, acc = S.acc, sumP = S.sumP, sumV = S.sumV, count = S.count, i, j, o, q, i3, j3;
-    S.path.at(t, S.L, T); S.steps++;
+    var n = S.n, dt = S.dt, t = k * dt, T = S.T, acc = S.acc, sumP = S.sumP, sumV = S.sumV, count = S.count, room = S.room, i, j, o, q, i3, j3;
+    /* the wandering point: where it is, how it moves and how it turns, the last two taken over half a second */
+    var T0 = S.T0, T1 = S.T1, h = 0.25;
+    S.path.at(t - h, S.L, T0); S.path.at(t + h, S.L, T1); S.path.at(t, S.L, T); S.steps++;
+    var turnX = (T1[0] - 2 * T[0] + T0[0]) / (h * h), turnY = (T1[1] - 2 * T[1] + T0[1]) / (h * h), turnZ = (T1[2] - 2 * T[2] + T0[2]) / (h * h);
+    T[3] = (T1[0] - T0[0]) / (2 * h); T[4] = (T1[1] - T0[1]) / (2 * h); T[5] = (T1[2] - T0[2]) / (2 * h);
     acc.fill(0); sumP.fill(0); sumV.fill(0); count.fill(0);
-    var near2 = S.near * S.near, apart = S.apart, apart2 = apart * apart, push = S.push;
+    var near2 = S.near * S.near, half = S.apart / 2, push = S.push;
     for (i = 0; i < n; i++) {
       o = i * 7; i3 = i * 3;
       var xi = a[o], yi = a[o + 1], zi = a[o + 2];
@@ -908,28 +931,37 @@
         sumP[i3] += dx; sumP[i3 + 1] += dy; sumP[i3 + 2] += dz; sumP[j3] -= dx; sumP[j3 + 1] -= dy; sumP[j3 + 2] -= dz;
         var ex = a[q + 3] - a[o + 3], ey = a[q + 4] - a[o + 4], ez = a[q + 5] - a[o + 5];
         sumV[i3] += ex; sumV[i3 + 1] += ey; sumV[i3 + 2] += ez; sumV[j3] -= ex; sumV[j3 + 1] -= ey; sumV[j3 + 2] -= ez;
-        if (d2 < apart2) {
-          var d = Math.sqrt(d2) + 1e-9, w = 1 - d / apart, f = push * w * w / d;
+        var apart = half * (room[i] + room[j]);
+        if (d2 < apart * apart) {
+          var d = Math.sqrt(d2) + 1e-9, w = 1 - d / apart, f = push * w * (1 + 3 * w * w) / d;
           acc[i3] -= dx * f; acc[i3 + 1] -= dy * f; acc[i3 + 2] -= dz * f; acc[j3] += dx * f; acc[j3 + 1] += dy * f; acc[j3 + 2] += dz * f;
         }
       }
     }
-    var M = S.margin, wall = S.wall, far = S.far, deep = S.deep, gust = S.gust, e, r;
+    var M = S.margin, wall = S.wall, far = S.far, deep = S.deep, gust = S.gust, most = S.most, e, r;
     function back(e) { r = 1 - e / M; return wall * (r > 2 ? 4 : r * r); }
     for (i = 0; i < n; i++) {
       o = i * 7; i3 = i * 3;
-      var x = a[o], y = a[o + 1], z = a[o + 2], vx = a[o + 3], vy = a[o + 4], vz = a[o + 5], ax = acc[i3], ay = acc[i3 + 1], az = acc[i3 + 2], c = count[i];
-      /* stay together, fly the same way (keeping apart is in already) */
-      if (c > 0) { ax += (S.together * sumP[i3] + S.same * sumV[i3]) / c; ay += (S.together * sumP[i3 + 1] + S.same * sumV[i3 + 1]) / c; az += (S.together * sumP[i3 + 2] + S.same * sumV[i3 + 2]) / c; }
-      /* follow the wandering point */
-      var tx = T[0] - x, ty = T[1] - y, tz = T[2] - z, pull = S.follow * Math.min(1, S.followFar / (Math.sqrt(tx * tx + ty * ty + tz * tz) + 1e-9));
+      var x = a[o], y = a[o + 1], z = a[o + 2], vx = a[o + 3], vy = a[o + 4], vz = a[o + 5], ax = 0, ay = 0, az = 0, c = count[i];
+      /* what a bird chooses to do: stay together, fly the same way ... */
+      if (c > 0) { ax = (S.together * sumP[i3] + S.same * sumV[i3]) / c; ay = (S.together * sumP[i3 + 1] + S.same * sumV[i3 + 1]) / c; az = (S.together * sumP[i3 + 2] + S.same * sumV[i3 + 2]) / c; }
+      /* ... follow the wandering point ... */
+      var tx = T[0] - x, ty = T[1] - y, tz = T[2] - z, away = Math.sqrt(tx * tx + ty * ty + tz * tz) + 1e-9, pull = S.follow * S.keen[i] * Math.min(1, 3 * S.followFar / away);
       ax += tx * pull + (T[3] - vx) * S.followSame; ay += ty * pull + (T[4] - vy) * S.followSame; az += tz * pull * S.followLevel + (T[5] - vz) * S.followSame;
-      /* its own gusts */
-      var g0 = S.gustRate[i * 2] * t, g1 = S.gustRate[i * 2 + 1] * t, g6 = i * 6, G = S.gustAt;
-      ax += gust * (Math.sin(g0 + G[g6]) + 0.6 * Math.sin(g1 + G[g6 + 3]));
-      ay += gust * (Math.sin(g0 + G[g6 + 1]) + 0.6 * Math.sin(g1 + G[g6 + 4]));
-      az += 0.35 * gust * (Math.sin(g0 + G[g6 + 2]) + 0.6 * Math.sin(g1 + G[g6 + 5]));
-      /* back from the frame's edges and from the horizon, as the camera sees them, and from the near and far ends */
+      /* ... its own gusts: a slow drift through the flock, and quicker ones ... */
+      var R3 = S.gustRate, G = S.gustAt, g9 = i * 9, g0 = R3[i * 3] * t, g1 = R3[i * 3 + 1] * t, g2 = R3[i * 3 + 2] * t;
+      ax += gust * (0.5 * birdSin(g0 + G[g9]) + birdSin(g1 + G[g9 + 3]) + 0.6 * birdSin(g2 + G[g9 + 6]));
+      ay += gust * (0.5 * birdSin(g0 + G[g9 + 1]) + birdSin(g1 + G[g9 + 4]) + 0.6 * birdSin(g2 + G[g9 + 7]));
+      az += 0.3 * gust * (0.5 * birdSin(g0 + G[g9 + 2]) + birdSin(g1 + G[g9 + 5]) + 0.6 * birdSin(g2 + G[g9 + 8]));
+      /* ... and level flight: no more of all that than a bird turns of its own accord */
+      az -= S.level * vz;
+      var am = Math.sqrt(ax * ax + ay * ay + az * az);
+      if (am > most) { am = most / am; ax *= am; ay *= am; az *= am; }
+      /* what it has to do comes on top, whole: keep apart ... */
+      var px = acc[i3], py = acc[i3 + 1], pz = acc[i3 + 2], pm = Math.sqrt(px * px + py * py + pz * pz);
+      if (pm > 3 * most) { pm = 3 * most / pm; px *= pm; py *= pm; pz *= pm; }
+      ax += px; ay += py; az += pz;
+      /* ... turn back from the frame's edges and from the horizon, as the camera sees them, and from the near and far ends ... */
       if (!S.dome) {
         var sc = far / Math.max(y, 0.2), sx = x * sc, sy = z * sc;
         e = S.A / 2 + sx; if (e < M) ax += back(e);
@@ -944,15 +976,14 @@
         e = z - (far - deep); if (e < M) az += back(e);
         e = far + deep - z; if (e < M) az -= back(e);
       }
-      /* level flight */
-      az -= S.level * vz;
-      /* no harder a turn than a bird makes */
-      var am = Math.sqrt(ax * ax + ay * ay + az * az);
-      if (am > S.most) { am = S.most / am; ax *= am; ay *= am; az *= am; }
-      /* a turn banks the bird: how hard it is pushed to its right, in the level plane */
-      var vh = Math.sqrt(vx * vx + vy * vy) + 1e-12, bank = Math.atan((ax * vy - ay * vx) / vh / S.g);
+      /* ... and turn with the wandering point, as the whole flock does */
+      ax += turnX; ay += turnY; az += turnZ;
+      /* a turn banks the bird: how hard it is pushed to its right, in the level plane (an arctangent, near enough) */
+      var vh = Math.sqrt(vx * vx + vy * vy) + 1e-12, lean = (ax * vy - ay * vx) / vh / S.g, bank = lean / (1 + 0.28 * lean * lean);
+      if (lean > 1) bank = 1.5707963 - lean / (lean * lean + 0.28); else if (lean < -1) bank = -1.5707963 - lean / (lean * lean + 0.28);
       /* its own speed */
-      var v0 = Math.sqrt(vx * vx + vy * vy + vz * vz) + 1e-12, own = S.speed * S.fast[i], kv = S.pace * (own - v0) / v0;
+      var v0 = Math.sqrt(vx * vx + vy * vy + vz * vz) + 1e-12, behind = away / S.followFar - 1;
+      var own = S.speed * S.fast[i] * (1 + 0.3 * (behind < 0 ? 0 : behind > 1 ? 1 : behind)), kv = S.pace * (own - v0) / v0;      // a bird left behind flies faster
       vx += (ax + vx * kv) * dt; vy += (ay + vy * kv) * dt; vz += (az + vz * kv) * dt;
       var v1 = Math.sqrt(vx * vx + vy * vy + vz * vz) + 1e-12, lim = v1 < 0.7 * own ? 0.7 * own / v1 : v1 > 1.35 * own ? 1.35 * own / v1 : 1;
       vx *= lim; vy *= lim; vz *= lim;
@@ -1041,19 +1072,21 @@
       var go = smoothstep(-0.25, 0.25, Math.sin(S.restRate[i * 2] * t + S.restAt[i * 2]) + 0.7 * Math.sin(S.restRate[i * 2 + 1] * t + S.restAt[i * 2 + 1]) + S.beats);
       var t1 = mix(0.16, 0.1 + 0.55 * Math.sin(beat), go), t2 = mix(-0.1, 0.02 + 0.55 * Math.sin(beat) + 0.5 * Math.sin(beat - 1), go);
       var c1 = Math.cos(t1), s1 = Math.sin(t1), c2 = Math.cos(t2), s2 = Math.sin(t2);
-      /* seven points in the flock's space, each put through the camera by itself */
+      /* seven points in the flock's space, each put through the camera by itself. Lengths are shares of the
+         wingspan: the wings leave the body ahead of its middle, reach a little forward to the wrist and sweep back
+         from there; the body is a third as long as the wings are wide, the tail the longer end of it. */
       var dist = Math.sqrt(x * x + y * y + z * z), lx = x / dist, ly = y / dist, lz = z / dist;      // the line of sight
-      var sx0 = x + 0.03 * wing * fx, sy0 = y + 0.03 * wing * fy, sz0 = z + 0.03 * wing * fz;
+      var sx0 = x + 0.02 * wing * fx, sy0 = y + 0.02 * wing * fy, sz0 = z + 0.02 * wing * fz;
       for (j = 0; j < 7; j++) {
         var qx, qy, qz, side = j < 2 ? -1 : 1;
         if (j === 2) { qx = sx0; qy = sy0; qz = sz0; }
-        else if (j === 5) { qx = x - 0.25 * wing * fx; qy = y - 0.25 * wing * fy; qz = z - 0.25 * wing * fz; }
-        else if (j === 6) { qx = x + 0.19 * wing * fx; qy = y + 0.19 * wing * fy; qz = z + 0.19 * wing * fz; }
+        else if (j === 5) { qx = x - 0.2 * wing * fx; qy = y - 0.2 * wing * fy; qz = z - 0.2 * wing * fz; }
+        else if (j === 6) { qx = x + 0.13 * wing * fx; qy = y + 0.13 * wing * fy; qz = z + 0.13 * wing * fz; }
         else {
-          var in1 = 0.23 * wing, a1 = side * c1 * in1, b1 = s1 * in1, f1 = 0.035 * wing;
+          var in1 = 0.23 * wing, a1 = side * c1 * in1, b1 = s1 * in1, f1 = 0.05 * wing;
           qx = sx0 + a1 * Rx + b1 * Ux + f1 * fx; qy = sy0 + a1 * Ry + b1 * Uy + f1 * fy; qz = sz0 + a1 * Rz + b1 * Uz + f1 * fz;
           if (j === 0 || j === 4) {
-            var in2 = 0.27 * wing, a2 = side * c2 * in2, b2 = s2 * in2, f2 = -0.1 * wing;
+            var in2 = 0.27 * wing, a2 = side * c2 * in2, b2 = s2 * in2, f2 = -0.15 * wing;
             qx += a2 * Rx + b2 * Ux + f2 * fx; qy += a2 * Ry + b2 * Uy + f2 * fy; qz += a2 * Rz + b2 * Uz + f2 * fz;
           }
         }
@@ -1063,10 +1096,10 @@
       /* how wide each part of a wing is from here: its chord, as far as its face is turned to the viewer */
       var upR = Rx * lx + Ry * ly + Rz * lz, upU = Ux * lx + Uy * ly + Uz * lz;
       var inL = Math.abs(s1 * upR + c1 * upU), inR = Math.abs(-s1 * upR + c1 * upU), outL = Math.abs(s2 * upR + c2 * upU), outR = Math.abs(-s2 * upR + c2 * upU);
-      var thin = 0.012 * wing, e = m * BIRD_NUM;
+      var thin = 0.014 * wing, e = m * BIRD_NUM;
       for (j = 0; j < 14; j++) out[e + j] = birdPt[j];
-      out[e + 14] = birdWide(0.02 * wing * outL, thin, k); out[e + 15] = birdWide(0.07 * wing * (inL + outL) / 2, thin, k); out[e + 16] = birdWide(0.085 * wing * (inL + inR) / 2, thin, k);
-      out[e + 17] = birdWide(0.07 * wing * (inR + outR) / 2, thin, k); out[e + 18] = birdWide(0.02 * wing * outR, thin, k); out[e + 19] = Math.max(BIRD_FINE * 1.4, 0.045 * wing * k);
+      out[e + 14] = birdWide(0.024 * wing * outL, thin, k); out[e + 15] = birdWide(0.08 * wing * (inL + outL) / 2, thin, k); out[e + 16] = birdWide(0.1 * wing * (inL + inR) / 2, thin, k);
+      out[e + 17] = birdWide(0.08 * wing * (inR + outR) / 2, thin, k); out[e + 18] = birdWide(0.024 * wing * outR, thin, k); out[e + 19] = Math.max(BIRD_FINE * 1.4, 0.055 * wing * k);
       /* its tone: the sky's own light behind it, much darker and greyer, with the air's light over it by distance */
       var haze = clamp(mix(BIRD_HAZE[0], BIRD_HAZE[1], (depth - (far - S.deep)) / (2 * S.deep)), 0, 0.8), lin = [lr, lg, lb];
       for (c = 0; c < 3; c++) out[e + 20 + c] = toDisplay(mix(BIRD_TONE * mix(lin[c], Y, BIRD_GREY), lin[c], haze));
@@ -1083,7 +1116,7 @@
     for (s = 0; s < 10; s += 2) {
       var ia = o + BIRD_SEGS[s] * 2, ib = o + BIRD_SEGS[s + 1] * 2, bx = d[ib] - d[ia], by = d[ib + 1] - d[ia + 1], px = x - d[ia], py = y - d[ia + 1];
       var h = clamp((px * bx + py * by) / Math.max(bx * bx + by * by, 1e-6), 0, 1), ex = px - bx * h, ey = py - by * h, dist = Math.sqrt(ex * ex + ey * ey);
-      var ra = d[o + 14 + BIRD_RADS[s]], r = ra + (d[o + 14 + BIRD_RADS[s + 1]] - ra) * h, c = Math.min(r, dist + 0.5) - Math.max(-r, dist - 0.5);
+      var ra = d[o + 14 + BIRD_RADS[s]] * (s === 8 ? BIRD_TAIL : 1), r = ra + (d[o + 14 + BIRD_RADS[s + 1]] - ra) * h, c = Math.min(r, dist + 0.5) - Math.max(-r, dist - 0.5);
       if (c > cov) cov = c;
     }
     return cov > 1 ? 1 : cov;
@@ -1122,7 +1155,7 @@
     version: 1, table: TB, SCENE: SCENE, frame: frameAll, pacing: pacing, N_EL: N_EL, N_AZ: N_AZ, LOOK: LOOK, LOOKS: LOOKS, VIEW: VIEW,
     sunPosition: sunPosition, sunAt: sunAt, sceneAt: sceneAt, dayEvents: dayEvents, phase: phase,
     prepare: prepare, uniforms: uniforms, shade: shade, render: renderAll, stops: stops, css: css,
-    birds: birds, birdCover: birdCover, flockAt: flockAt, flockOf: flockOf, flockFrame: flockFrame, BIRD: { numbers: BIRD_NUM, strokes: BIRD_SEGS, widths: BIRD_RADS, round: BIRD_ROUND, ease: BIRD_EASE, hz: BIRD_HZ, most: BIRD_MOST },
+    birds: birds, birdCover: birdCover, flockAt: flockAt, flockOf: flockOf, flockFrame: flockFrame, BIRD: { numbers: BIRD_NUM, strokes: BIRD_SEGS, widths: BIRD_RADS, tail: BIRD_TAIL, round: BIRD_ROUND, ease: BIRD_EASE, hz: BIRD_HZ, most: BIRD_MOST },
     stars: stars, starDot: starDot, starField: starField, STAR_EDGE: STAR_EDGE, STAR_FLOOR: STAR_FLOOR,
     keyAt: function (h, look) { return keyAt(h, merge(LOOK, look)); }, toLinear: toLinear, toDisplay: toDisplay, merge: merge
   };
@@ -1336,7 +1369,7 @@
     '  c = max(c, tbaStroke(p, v_p0.zw, v_p1.xy, v_p3.w, v_w.x));',
     '  c = max(c, tbaStroke(p, v_p1.xy, v_p1.zw, v_w.x, v_w.y));',
     '  c = max(c, tbaStroke(p, v_p1.zw, v_p2.xy, v_w.y, v_w.z));',
-    '  c = max(c, tbaStroke(p, v_p2.zw, v_p3.xy, v_w.w, v_w.w));',
+    '  c = max(c, tbaStroke(p, v_p2.zw, v_p3.xy, v_w.w * ' + Sky.BIRD.tail.toFixed(3) + ', v_w.w));',
     '  float edge = u_clip.x > 0.5 ? u_clip.w - distance(p, u_clip.yz) : u_clip.w - p.y;',
     '  gl_FragColor = vec4(v_col.rgb, v_col.a * clamp(c, 0.0, 1.0) * clamp(edge + 0.5, 0.0, 1.0));',
     '}'].join('\n');

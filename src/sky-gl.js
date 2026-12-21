@@ -206,7 +206,7 @@
     '  c = max(c, tbaStroke(p, v_p0.zw, v_p1.xy, v_p3.w, v_w.x));',
     '  c = max(c, tbaStroke(p, v_p1.xy, v_p1.zw, v_w.x, v_w.y));',
     '  c = max(c, tbaStroke(p, v_p1.zw, v_p2.xy, v_w.y, v_w.z));',
-    '  c = max(c, tbaStroke(p, v_p2.zw, v_p3.xy, v_w.w, v_w.w));',
+    '  c = max(c, tbaStroke(p, v_p2.zw, v_p3.xy, v_w.w * ' + Sky.BIRD.tail.toFixed(3) + ', v_w.w));',
     '  float edge = u_clip.x > 0.5 ? u_clip.w - distance(p, u_clip.yz) : u_clip.w - p.y;',
     '  gl_FragColor = vec4(v_col.rgb, v_col.a * clamp(c, 0.0, 1.0) * clamp(edge + 0.5, 0.0, 1.0));',
     '}'].join('\n');
