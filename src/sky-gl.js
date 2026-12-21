@@ -154,6 +154,112 @@
   var FLUTTER = '#version 460 core\n\n// Generated from src/sky-gl.js by tools/build.cjs. Do not edit here.\n\n#include <flutter/runtime_effect.glsl>\n\nprecision highp float;\n\nout vec4 fragColor;\n\n' +
     SHADER + '\n\nvoid main() {\n  fragColor = tbaSky(FlutterFragCoord().xy);\n}\n';
 
+  /* The birds, when the look asks for them, are the last pass, over everything else a picture has. Every bird is a
+     small rectangle, two triangles, round its seven points; how much of a pixel its strokes cover is worked out per
+     pixel, as TBASky.birdCover() does. The sky's shader knows nothing of them, and neither do the Flutter files:
+     see "The birds" in the README. */
+  var BIRD_VERT = [
+    'attribute vec4 a_p0;      // left wing tip, left wrist: x, y in pixels from the top left',
+    'attribute vec4 a_p1;      // shoulders, right wrist',
+    'attribute vec4 a_p2;      // right wing tip, tail',
+    'attribute vec4 a_p3;      // head; half-widths at the left wing tip and the left wrist, in pixels',
+    'attribute vec4 a_w;       // half-widths at the shoulders, the right wrist, the right wing tip; of the body',
+    'attribute vec4 a_col;     // r, g, b (display sRGB), alpha',
+    'attribute float a_corner; // which corner of the rectangle: 0..3',
+    'uniform vec4 u_res;',
+    'varying vec4 v_p0;',
+    'varying vec4 v_p1;',
+    'varying vec4 v_p2;',
+    'varying vec4 v_p3;',
+    'varying vec4 v_w;',
+    'varying vec4 v_col;',
+    'void main() {',
+    '  v_p0 = a_p0; v_p1 = a_p1; v_p2 = a_p2; v_p3 = a_p3; v_w = a_w; v_col = a_col;',
+    '  vec2 lo = min(min(min(a_p0.xy, a_p0.zw), min(a_p1.xy, a_p1.zw)), min(min(a_p2.xy, a_p2.zw), a_p3.xy));',
+    '  vec2 hi = max(max(max(a_p0.xy, a_p0.zw), max(a_p1.xy, a_p1.zw)), max(max(a_p2.xy, a_p2.zw), a_p3.xy));',
+    '  float pad = max(max(max(a_p3.z, a_p3.w), max(a_w.x, a_w.y)), max(a_w.z, a_w.w)) + 1.0;',
+    '  vec2 p = mix(lo - pad, hi + pad, vec2(mod(a_corner, 2.0), floor(a_corner * 0.5)));',
+    '  gl_Position = vec4(p.x / u_res.x * 2.0 - 1.0, 1.0 - p.y / u_res.y * 2.0, 0.0, 1.0);',
+    '}'].join('\n');
+  var BIRD_FRAG = [
+    'precision highp float;',
+    'uniform vec4 u_res;',
+    'uniform vec4 u_clip;      // 1 for the disc and 0 for a window; the centre x, y; the horizon: the disc\'s radius, or the line\'s y',
+    'varying vec4 v_p0;',
+    'varying vec4 v_p1;',
+    'varying vec4 v_p2;',
+    'varying vec4 v_p3;',
+    'varying vec4 v_w;',
+    'varying vec4 v_col;',
+    '/* how much of the pixel at p a stroke from a to b covers, with half-widths ra and rb at its ends */',
+    'float tbaStroke(vec2 p, vec2 a, vec2 b, float ra, float rb) {',
+    '  vec2 ab = b - a;',
+    '  vec2 pa = p - a;',
+    '  float h = clamp(dot(pa, ab) / max(dot(ab, ab), 0.000001), 0.0, 1.0);',
+    '  float d = length(pa - ab * h);',
+    '  float r = mix(ra, rb, h);',
+    '  return min(r, d + 0.5) - max(-r, d - 0.5);',
+    '}',
+    'void main() {',
+    '  vec2 p = vec2(gl_FragCoord.x, u_res.y - gl_FragCoord.y);',
+    '  float c = tbaStroke(p, v_p0.xy, v_p0.zw, v_p3.z, v_p3.w);',
+    '  c = max(c, tbaStroke(p, v_p0.zw, v_p1.xy, v_p3.w, v_w.x));',
+    '  c = max(c, tbaStroke(p, v_p1.xy, v_p1.zw, v_w.x, v_w.y));',
+    '  c = max(c, tbaStroke(p, v_p1.zw, v_p2.xy, v_w.y, v_w.z));',
+    '  c = max(c, tbaStroke(p, v_p2.zw, v_p3.xy, v_w.w, v_w.w));',
+    '  float edge = u_clip.x > 0.5 ? u_clip.w - distance(p, u_clip.yz) : u_clip.w - p.y;',
+    '  gl_FragColor = vec4(v_col.rgb, v_col.a * clamp(c, 0.0, 1.0) * clamp(edge + 0.5, 0.0, 1.0));',
+    '}'].join('\n');
+  /* The birds' pass for one WebGL context: returns draw(U), or null if the program does not build. */
+  function birdPass(gl) {
+    function shader(type, src) {
+      var sh = gl.createShader(type); gl.shaderSource(sh, src); gl.compileShader(sh);
+      if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) { api.lastError = gl.getShaderInfoLog(sh); return null; }
+      return sh;
+    }
+    var vs = shader(gl.VERTEX_SHADER, BIRD_VERT), fs = shader(gl.FRAGMENT_SHADER, BIRD_FRAG), names = ['a_p0', 'a_p1', 'a_p2', 'a_p3', 'a_w', 'a_col', 'a_corner'];
+    if (!vs || !fs) return null;
+    var pr = gl.createProgram(); gl.attachShader(pr, vs); gl.attachShader(pr, fs);
+    names.forEach(function (name, i) { gl.bindAttribLocation(pr, i, name); });
+    gl.linkProgram(pr);
+    if (!gl.getProgramParameter(pr, gl.LINK_STATUS)) { api.lastError = gl.getProgramInfoLog(pr); return null; }
+    var res = gl.getUniformLocation(pr, 'u_res'), clip = gl.getUniformLocation(pr, 'u_clip'), buf = gl.createBuffer(), data = new Float32Array(0);
+    var N = Sky.BIRD.numbers, STEP = N + 1;
+    return function (U) {
+      var B = U.birds, n = B.count, d = B.data, need = n * 6 * STEP, i, k, j, o = 0;
+      if (data.length < need) data = new Float32Array(Math.max(need, data.length * 2, 6 * STEP * 64));
+      for (i = 0; i < n; i++) for (k = 0; k < 6; k++) {
+        for (j = 0; j < N; j++) data[o++] = d[i * N + j];
+        data[o++] = CORNERS[k];
+      }
+      gl.useProgram(pr);
+      gl.uniform4f(res, U.width, U.height, 0, 0);
+      gl.uniform4f(clip, B.clip[0], B.clip[1], B.clip[2], B.clip[3]);
+      gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+      gl.bufferData(gl.ARRAY_BUFFER, data.subarray(0, need), gl.DYNAMIC_DRAW);
+      for (j = 0; j < 7; j++) { gl.enableVertexAttribArray(j); gl.vertexAttribPointer(j, j < 6 ? 4 : 1, gl.FLOAT, false, STEP * 4, j * 16); }
+      /* over the picture with ordinary alpha, as the stars are; the picture's own alpha stays as it is */
+      gl.enable(gl.BLEND); gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ZERO, gl.ONE);
+      gl.drawArrays(gl.TRIANGLES, 0, n * 6);
+      gl.disable(gl.BLEND);
+      for (j = 1; j < 7; j++) gl.disableVertexAttribArray(j);
+    };
+  }
+  /* A view that draws the birds after everything else it draws. Their program is built the first time a frame has
+     birds; if it does not build, the picture is drawn without them. The view without WebGL needs nothing: its
+     picture comes from TBASky.render(), which has them. */
+  function withBirds(view) {
+    if (view.kind !== 'webgl') return view;
+    var rest = view.draw, pass = null, tried = false;
+    view.draw = function (U) {
+      rest.call(view, U);
+      if (!U.birds || !U.birds.count) return;
+      if (!tried) { tried = true; pass = birdPass(view.gl); }
+      if (pass) pass(U);
+    };
+    return view;
+  }
+
   /* All uniforms as one flat list of floats, in declaration order (688 of them). */
   function pack(U) {
     var out = new Float32Array(12 * 4 + 144 * 4 + 16 * 4), o = 0, G = U.grade;
@@ -272,6 +378,7 @@
     var o = options || {}, view = api.create(canvas), scene = Sky.merge(Sky.SCENE, o.scene), stopped = false, dirty = true, last = -1e9, shimmer = false, raf = 0;
     var calm = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
     if (view.kind === 'cpu') view.scale = 0.25;
+    var flying = false;       // birds in the picture: it is drawn again, at the same rate as for the stars' shimmer
     function fit() {
       var own = window.devicePixelRatio || 1, dpr = Math.min(own, o.pixelRatio || 2);
       var w = Math.max(2, Math.round(canvas.clientWidth * dpr)), h = Math.max(2, Math.round(canvas.clientHeight * dpr));
@@ -282,9 +389,10 @@
       if (stopped) return;
       raf = requestAnimationFrame(tick);
       var scale = fit(), since = now - last;
-      if (!dirty && !(shimmer && since >= 1000 / (o.fps || 30) - 2) && !(o.place && since > 20000)) return;
+      if (!dirty && !((shimmer || flying) && since >= 1000 / (o.fps || 30) - 2) && !(o.place && since > 20000)) return;
       var s = o.place ? Sky.merge(scene, Sky.sceneAt(new Date(), o.place.latitude, o.place.longitude)) : scene;
       var U = Sky.frame(Sky.merge(s, { time: calm ? 0 : now / 1000, pixelScale: scale }), canvas.width, canvas.height, 0);
+      flying = !calm && !!U.birds && U.birds.live;
       view.draw(U);
       shimmer = !calm && !!U.stars && U.stars.live; dirty = false; last = now;
     }
@@ -301,5 +409,8 @@
     create: function (canvas, opts) { return (!(opts && opts.cpu) && createGL(canvas, opts)) || createCPU(canvas); },
     background: background
   };
+  var plainView = api.create;
+  api.create = function (canvas, opts) { return withBirds(plainView(canvas, opts)); };
+  api.BIRD_VERTEX_WEBGL = BIRD_VERT; api.BIRD_FRAGMENT_WEBGL = BIRD_FRAG;
   return api;
 });

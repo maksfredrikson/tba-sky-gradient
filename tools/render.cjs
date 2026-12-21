@@ -20,6 +20,12 @@
      --mode window | dome
    How large
      --size post | square | story | wide | phone | store65 | store69 | 1080x1350     (kit: a comma list, default all)
+   A flock of birds
+     --birds 40                    how many: 0 = none (the default)
+     --bird-size 1  --bird-activity 0.4  --bird-seed 1      how near they are, how lively, which flock
+     --time 12  --loop 0           the moment the flock is at, in seconds, and the length of the loop that moment belongs to
+                                   (0 = no loop). The same options draw the same picture again: a still at --time 3 is
+                                   the frame three seconds into a video with the same settings.
    Video and frames
      --seconds 20  --fps 30
      --run day | dawn | dusk       or  --from 16.5 --to 20
@@ -41,6 +47,8 @@ const SIZES = { phone: [1170, 2532], post: [1080, 1350], square: [1080, 1080], s
 const KIT = ['post', 'square', 'story', 'wide', 'store65', 'store69'];
 const FACING = { W: [0, 270], E: [0, 90], S: [0, 180], N: [0, 0], sun: [0, null], side: [90, null], away: [180, null] };
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.bin': 'application/octet-stream', '.png': 'image/png', '.mp4': 'video/mp4' };
+/* options that set one number of the flock of birds in the look */
+const BIRDS = { birds: 'birds', 'bird-size': 'birdSize', 'bird-activity': 'birdActivity', 'bird-seed': 'birdSeed' };
 
 function parse(argv) {
   const o = { _: [] };
@@ -63,6 +71,9 @@ function sceneFrom(a) {
   if (a.day !== undefined) scene.dayOfYear = +a.day;
   if (a.look !== undefined) { if (!Sky.LOOKS[a.look]) throw new Error('Unknown look "' + a.look + '". Use tba or measured.'); scene.look = Sky.LOOKS[a.look]; }
   if (scene.look === undefined) scene.look = Sky.LOOKS.tba;
+  Object.keys(BIRDS).forEach(k => { if (a[k] !== undefined) scene.look = Sky.merge(typeof scene.look === 'string' ? Sky.LOOKS[scene.look] : scene.look, { [BIRDS[k]]: +a[k] }); });
+  if (a.time !== undefined) scene.time = +a.time;             // the moment the flock is at, in seconds ...
+  if (a.loop !== undefined) scene.timeLoop = +a.loop;         // ... and the length of the loop that moment belongs to
   scene.view = Object.assign({ compass: 270 }, scene.view);
   if (a.facing !== undefined) { if (!FACING[a.facing]) throw new Error('Unknown facing "' + a.facing + '".'); scene.view.heading = FACING[a.facing][0]; scene.view.compass = FACING[a.facing][1]; }
   if (a.mode !== undefined) scene.view.mode = a.mode;
