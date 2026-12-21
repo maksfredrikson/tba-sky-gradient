@@ -24,8 +24,10 @@
      --birds 40                    how many: 0 = none (the default)
      --bird-size 1  --bird-activity 0.4  --bird-seed 1      how near they are, how lively, which flock
      --time 12  --loop 0           the moment the flock is at, in seconds, and the length of the loop that moment belongs to
-                                   (0 = no loop). The same options draw the same picture again: a still at --time 3 is
-                                   the frame three seconds into a video with the same settings.
+                                   (0 = no loop). The same options draw the same picture again: a still at --time 3
+                                   --loop 12 is the frame three seconds into a 12-second --hold video with the same
+                                   settings. A loop under 4 seconds is too short for a flock to close: it flies on as
+                                   if there were none, and jumps where the video starts again.
                                    speed --birds 60 measures a frame with the flock in it, and the same frame without.
    Video and frames
      --seconds 20  --fps 30

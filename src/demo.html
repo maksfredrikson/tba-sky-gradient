@@ -296,6 +296,8 @@ input[type="range"]:not(.scrub)::-moz-range-thumb { width: 14px; height: 14px; b
     var text = !state.flock.on ? 'Off until the box is ticked, or a slider here is moved. A far flock, dark against the sky\u2019s own light.'
       : !U.birds ? 'It is too dark for them at this hour. They come back with the light.'
       : 'They take their tone from the sky behind them and go with the last light. A saved video flies a round of its own that closes with the loop.' + (reduce ? ' Your system asks for less motion, so they stand still.' : '');
+    /* a flock too large for its frame is laid out no larger and its birds are drawn larger, up to twice: past that "How near" changes nothing */
+    if (U.birds && Sky.flockOf(U, Sky.flockFrame(U)).drawn >= 2) text += ' This many birds are as near as this frame can show them.';
     if (text !== flockNote) { flockNote = text; $('birds-note').textContent = text; }
   }
   function scene() {

@@ -10,7 +10,7 @@
      cost      what a moment costs when nothing is known yet, and what a step costs
    node tools/check-birds.cjs --engine      also: the flock in another JavaScript engine, when one is at hand (macOS has one)
    node tools/check-birds.cjs --pictures    also: stills against the frames of a run, drawn in headless Chrome (slower)
-   node tools/check-birds.cjs --thorough    more flocks in `holds` (a minute or so)
+   node tools/check-birds.cjs --thorough    nine times as many flocks in `holds` (nine minutes or so)
 
    Exit code 1 when something is not as it should be. */
 const fs = require('fs'), path = require('path'), { execFileSync } = require('child_process');
@@ -55,12 +55,26 @@ function checkSame() {
   const base = birdsAt(fresh(), {}, 12), others = [{ seed: 2 }, { birds: 41 }, { size: 1.5 }, { activity: 0.7 }].every(o => !same(birdsAt(fresh(), o, 12), base));
   say(others, 'another seed, number, size or liveliness gives another flock');
   say(birdsAt(fresh(), { birds: 0 }, 12).length === 0 && fresh().frame(sceneOf({ birds: 0 }), 1080, 1350, 0).birds === null, 'no birds asked for: none made');
+  /* a small preview is a pixel or so off its frame's proportions, and must still get the frame's own flock: every
+     preview from 100 pixels on its shorter side up to the frame, its longer side rounded either way */
+  const Sky = fresh(), FORMATS = Object.assign({ 'store65': [1242, 2688], 'store69': [1260, 2736], '4:3': [1600, 1200], '3:2': [1500, 1000], '16:10': [1600, 1000], '2:1': [2000, 1000], '1.91:1': [1200, 628], '20:9': [1080, 2400] }, SIZES);
+  let off = [], nearest = Infinity;
+  Object.keys(FORMATS).forEach(name => {
+    const W = FORMATS[name][0], H = FORMATS[name][1], short = Math.min(W, H), long = Math.max(W, H), want = Sky.flockShape(W, H);
+    for (let s = 100; s <= short; s++) for (const l of [Math.floor(s * long / short), Math.ceil(s * long / short)]) {
+      if (Sky.flockShape(W > H ? l : s, W > H ? s : l) !== want) { off.push(name + ' at ' + (W > H ? l + 'x' + s : s + 'x' + l)); break; }
+    }
+    let step = Sky.BIRD.shapes[0];                                              // how far the format is from a step of the ladder
+    for (; step < long / short * 2; step *= Sky.BIRD.shapes[1]) nearest = Math.min(nearest, Math.abs(long / short / step - 1));
+  });
+  const post = (w, h) => { const U = Sky.frame(sceneOf({}), w, h, 0); return Sky.flockOf(U, Sky.flockFrame(U)); };
+  say(!off.length && post(1080, 1350) === post(521, 651) && post(1080, 1350) === post(239, 300), Object.keys(FORMATS).length + ' formats: a preview of 100 pixels or more gets the flock of its frame' + (off.length ? ' NOT SO: ' + off.slice(0, 6).join('; ') : ' (the nearest format is ' + fix(nearest * 100, 1) + ' in a hundred from a step of the shapes)'));
 }
 
 /* ---------- loop ---------- */
 function checkLoop() {
   console.log('A loop closes');
-  [{ loop: 6 }, { loop: 8 }, { loop: 12 }, { loop: 20 }, { loop: 45 }, { loop: 600 }, {}].forEach(o => {
+  [{ loop: 4 }, { loop: 6 }, { loop: 8 }, { loop: 12 }, { loop: 20 }, { loop: 45 }, { loop: 600 }, {}].forEach(o => {
     const Sky = fresh(), S = flockOf(Sky, o), L = S.L, n = S.n, dt = 1 / 30;
     const a = new Float64Array(n * 7), b = new Float64Array(n * 7), c = new Float64Array(n * 7), d = new Float64Array(n * 7);
     const closes = same(birdsAt(Sky, o, L), birdsAt(Sky, o, 0)) && same(birdsAt(Sky, o, L + 1.7), birdsAt(Sky, o, 1.7)) && same(birdsAt(Sky, o, 5 * L - 0.3), birdsAt(Sky, o, L - 0.3));
@@ -93,23 +107,27 @@ function checkLoop() {
       (closes ? 'the last moment is the first' : 'DOES NOT CLOSE') + ', the step across the seam is off its neighbours by ' + fix(100 * jolt, 1) + ' %. The closing eases over ' + fix(F, 0) + ' s and moves a bird by ' +
       fix(mean, 1) + ' wingspans on average, ' + fix(far, 1) + ' at most: at its fastest ' + fix(100 * drift / speed, 0) + ' % of the flying speed. Nearest two birds while it does: ' + fix(close) + ' wingspans' + (F < L ? ' (' + fix(closeFree) + ' in the rest of the round)' : ''));
   });
+  /* a loop too short for a flock to close is flown as if there were none: the same flight, at the flock's own pace */
+  const Sky = fresh(), short = Sky.BIRD.short;
+  say([0.5, 1, 2, short - 0.01].every(loop => flockOf(Sky, { loop }) === flockOf(Sky, {}) && same(birdsAt(Sky, { loop }, 7.25), birdsAt(Sky, {}, 7.25))) && flockOf(Sky, { loop: short }).L === short,
+    'a loop under ' + short + ' s is too short to close: it is flown as no loop, and one of ' + short + ' s is the shortest that closes');
 }
 
 /* ---------- holds ---------- */
 function checkHolds() {
   console.log('The flock holds together and stays in the sky part of the frame');
   const thorough = has('thorough'), cases = [];
-  for (const frame of Object.keys(SIZES)) for (const birds of thorough ? [8, 40, 150, 400] : [12, 40, 150]) for (const activity of [0, 0.4, 1]) for (const loop of thorough ? [0, 6, 8, 12, 20, 45] : [0, 8, 20])
-    for (const seed of thorough ? [1, 2, 3, 4] : [1, 2]) for (const mode of ['window', 'dome']) for (const size of thorough ? [1, 2.5] : [1]) {
+  for (const frame of Object.keys(SIZES)) for (const birds of thorough ? [8, 40, 150, 400] : [12, 40, 150]) for (const activity of [0, 0.4, 1]) for (const loop of thorough ? [0, 4, 6, 8, 12, 20, 45] : [0, 4, 8, 20])
+    for (const seed of thorough ? [1, 2, 3, 4] : [1, 2]) for (const mode of ['window', 'dome']) for (const size of thorough ? [1, 1.6, 2.5, 4] : seed === 1 ? [1, 2.5] : [1]) {
       if (mode === 'dome' && frame !== 'square') continue;
       if (birds >= 150 && (seed > 1 || (loop === 0 && activity !== 0.4))) continue;                // the large ones take the time
-      cases.push({ frame, birds, activity, loop, seed, size, view: mode === 'dome' ? { mode } : { horizon: seed % 2 ? 1 : 0.8 } });
+      cases.push({ frame, birds, activity, loop, seed, size, view: mode === 'dome' ? { mode } : { horizon: seed === 3 ? 0.5 : seed % 2 ? 1 : 0.8 } });   // the horizon at the bottom edge, a little above it, halfway up
     }
   const worst = { apart: 1, out: 0, below: 0, alone: 0, close: 1e9, bank: 0 }, t0 = Date.now(); let flagged = 0;
   for (const o of cases) {
     const Sky = fresh(), S = flockOf(Sky, o), n = S.n, P = new Float64Array(n * 7), span = S.span;
     let apart = 1, out = 0, below = 0, alone = 0, close = 1e9, bank = 0;
-    for (let t = 0; t < S.L; t += Math.max(0.25, S.L / 300)) {
+    for (let t = 0; t < S.L; t += 0.25) {
       Sky.flockAt(S, t, P);
       const pol = [0, 0, 0]; let outside = 0;
       for (let i = 0; i < n; i++) {
@@ -133,16 +151,15 @@ function checkHolds() {
 /* ---------- cost ---------- */
 function checkCost() {
   console.log('What it costs (this machine, this Node)');
+  const ms = f => { const t0 = process.hrtime.bigint(); f(); return Number(process.hrtime.bigint() - t0) / 1e6; };
   [12, 40, 150, 400].forEach(birds => {
-    let Sky = fresh(), t0 = process.hrtime.bigint();
-    const S = flockOf(Sky, { birds }); birdsAt(Sky, { birds }, 0);
-    const first = Number(process.hrtime.bigint() - t0) / 1e6, lead = S.steps;
-    t0 = process.hrtime.bigint(); birdsAt(Sky, { birds }, S.L - 0.01);
-    const whole = Number(process.hrtime.bigint() - t0) / 1e6, steps = S.steps - lead;
-    t0 = process.hrtime.bigint(); for (let i = 0; i < 600; i++) birdsAt(Sky, { birds }, 3 + i / 30);
-    const run = Number(process.hrtime.bigint() - t0) / 600 / 1e6;
-    console.log('  ' + String(birds).padStart(3) + ' birds: the first moment ' + fix(first, 0) + ' ms (' + lead + ' steps of lead-in); the last moment of a round, asked for with nothing known, ' + fix(whole, 0) + ' ms (' + steps +
-      ' steps, ' + fix(1000 * whole / steps, 1) + ' microseconds each); a picture that follows the last one, a thirtieth of a second on, ' + fix(run, 3) + ' ms');
+    let Sky = fresh();
+    const first = ms(() => birdsAt(Sky, { birds }, 0)), S = flockOf(Sky, { birds }), lead = S.steps;
+    const run = ms(() => { for (let i = 1; i <= 600; i++) birdsAt(Sky, { birds }, i / 30); }) / 600;
+    Sky = fresh();                                                              // and with nothing known: the end of the round, which is the worst there is
+    const worst = ms(() => birdsAt(Sky, { birds }, S.L - 0.01)), steps = flockOf(Sky, { birds }).steps;
+    console.log('  ' + String(birds).padStart(3) + ' birds: the first moment ' + fix(first, 0) + ' ms (the flock is made and flies ' + lead + ' steps of lead-in); the last moment of a round with nothing known, the worst there is, ' + fix(worst, 0) +
+      ' ms (' + steps + ' steps, ' + fix(1000 * worst / steps, 1) + ' microseconds each); a picture that follows the last one, a thirtieth of a second on, ' + fix(run, 3) + ' ms');
   });
 }
 
