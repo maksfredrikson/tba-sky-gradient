@@ -20,6 +20,8 @@
      --mode window | dome
      --lights 0.6                  the polar lights: 0 = none (the default), 1 = a bright display. Look towards the pole (--facing N).
      --activity 0.4  --lights-height 0.5  --fringe 0.5      their shape, where they stand, the red above the green
+     --lights-at 0.5,0.4           or a place on the frame for them, across and down as shares of it: the display is turned to
+                                   stand there, whichever way the frame looks, and its lower edge is put at that height
      --lights-shift 0              which stretch of the arcs is in view, in km along them
      --lights-pace 1               how fast they move: 1 = as in nature (slow), 30 = as in a time-lapse, 0 = still
      --stars 0.7                   how bright the stars are: 0.7 is the look's own, 0 = none
@@ -35,6 +37,8 @@
      --birds 600                   how many, up to 2,000: 0 = none (the default). A few dozen read as birds, hundreds as one body
      --bird-size 1  --bird-activity 0.4  --bird-seed 1      how near they are, how lively, which flock
      --bird-chaos 0.5              how loose the flock is: 0 = one body that only bends and rolls, 1 = it draws out, thins and breaks in two the most
+     --bird-at 0.3,0.25            where it keeps to: across and down, as shares of the frame. Without it the flock has the whole sky
+     --bird-range 1                how far it roams from there: 1 = as far as the frame lets it, 0 = as near as a flock of its size can keep
      --time 12  --loop 0           the moment the flock is at, in seconds, and the length of the loop that moment belongs to
                                    (0 = no loop). The same options draw the same picture again: a still at --time 3
                                    --loop 12 is the frame three seconds into a 12-second --hold video with the same
@@ -65,7 +69,13 @@ const LIGHTS = { lights: 'aurora', activity: 'auroraActivity', 'lights-height': 
 const FACING = { W: [0, 270], E: [0, 90], S: [0, 180], N: [0, 0], NE: [0, 45], NW: [0, 315], sun: [0, null], side: [90, null], away: [180, null] };
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.bin': 'application/octet-stream', '.png': 'image/png', '.mp4': 'video/mp4' };
 /* options that set one number of the flock of birds in the look */
-const BIRDS = { birds: 'birds', 'bird-size': 'birdSize', 'bird-activity': 'birdActivity', 'bird-chaos': 'birdChaos', 'bird-seed': 'birdSeed' };
+const BIRDS = { birds: 'birds', 'bird-size': 'birdSize', 'bird-activity': 'birdActivity', 'bird-chaos': 'birdChaos', 'bird-range': 'birdRange', 'bird-seed': 'birdSeed' };
+/* a place on the frame: "0.3,0.25" -> [0.3, 0.25], across and down as shares of it */
+function placeOf(text, option) {
+  const p = String(text).split(',').map(Number);
+  if (p.length !== 2 || !p.every(isFinite)) throw new Error('--' + option + ' takes two numbers, across and down, such as 0.3,0.25');
+  return p;
+}
 
 function parse(argv) {
   const o = { _: [] };
@@ -89,6 +99,7 @@ function sceneFrom(a) {
   if (a.look !== undefined) { if (!Sky.LOOKS[a.look]) throw new Error('Unknown look "' + a.look + '". Use tba or measured.'); scene.look = Sky.LOOKS[a.look]; }
   if (scene.look === undefined) scene.look = Sky.LOOKS.tba;
   Object.keys(BIRDS).forEach(k => { if (a[k] !== undefined) scene.look = Sky.merge(typeof scene.look === 'string' ? Sky.LOOKS[scene.look] : scene.look, { [BIRDS[k]]: +a[k] }); });
+  if (a['bird-at'] !== undefined) scene.look = Sky.merge(typeof scene.look === 'string' ? Sky.LOOKS[scene.look] : scene.look, { birdAt: placeOf(a['bird-at'], 'bird-at') });
   if (a.time !== undefined) scene.time = +a.time;             // the moment the flock is at, in seconds ...
   if (a.loop !== undefined) scene.timeLoop = +a.loop;         // ... and the length of the loop that moment belongs to
   scene.view = Object.assign({ compass: 270 }, scene.view);
@@ -97,6 +108,7 @@ function sceneFrom(a) {
   if (a.top !== undefined) scene.view.top = +a.top;
   if (a.compass !== undefined) { scene.view.heading = 0; scene.view.compass = +a.compass; }
   Object.keys(LIGHTS).forEach(k => { if (a[k] !== undefined) scene.look = Sky.merge(typeof scene.look === 'string' ? Sky.LOOKS[scene.look] : scene.look, { [LIGHTS[k]]: +a[k] }); });
+  if (a['lights-at'] !== undefined) scene.look = Sky.merge(typeof scene.look === 'string' ? Sky.LOOKS[scene.look] : scene.look, { auroraAt: placeOf(a['lights-at'], 'lights-at') });
   if (a.dither !== undefined) scene.look = Sky.merge(typeof scene.look === 'string' ? Sky.LOOKS[scene.look] : scene.look, { dither: +a.dither });
   if (a.time !== undefined) scene.time = +a.time;
   if (a.loop !== undefined) scene.timeLoop = +a.loop;
@@ -243,7 +255,12 @@ const CHECK = `(function () {
     { hour: 23, latitude: 64, dayOfYear: 60, time: 3, look: Sky.merge(Sky.LOOKS.measured, { aurora: 0.8, auroraActivity: 0.8 }), view: { compass: 20, top: 80 } },
     { hour: 22, latitude: 69, dayOfYear: 355, time: 3.3, timeLoop: 8, look: L({ aurora: 0.7, auroraActivity: 0.5, auroraHeight: 0.98, auroraPace: 40 }), view: { compass: 10, top: 85 } },
     /* the lights and the birds in one picture: deep twilight, the only time both are seen. The birds are drawn over the lights */
-    { hour: 14.6, latitude: 69, dayOfYear: 355, time: 6, look: L({ aurora: 0.9, auroraHeight: 0.4, birds: 300, birdSize: 2.5 }), view: { compass: 0, top: 60 } }];
+    { hour: 14.6, latitude: 69, dayOfYear: 355, time: 6, look: L({ aurora: 0.9, auroraHeight: 0.4, birds: 300, birdSize: 2.5 }), view: { compass: 0, top: 60 } },
+    /* a place on the frame: the lights turned to stand in a frame that looks west, and in the disc; a flock kept to a corner, and one in the disc */
+    { hour: 22, latitude: 69, dayOfYear: 355, time: 4, look: L({ aurora: 0.7, auroraAt: [0.3, 0.6] }), view: { compass: 270 } },
+    { hour: 23, latitude: 40, dayOfYear: 80, time: 2, look: L({ aurora: 0.8, auroraActivity: 0.6, auroraAt: [0.7, 0.3] }), view: { mode: 'dome' } },
+    { hour: 17.5, time: 9, look: L({ birds: 300, birdSize: 2, birdAt: [0.25, 0.3], birdRange: 0 }), view: { compass: 270 } },
+    { hour: 10, time: 30, look: L({ birds: 150, birdSize: 2.5, birdAt: [0.7, 0.35], birdRange: 0.3 }), view: { mode: 'dome' } }];
   scenes.forEach(function (scene) {
     var W = 180, H = 320, c = document.createElement('canvas'); c.width = W; c.height = H;
     var view = GL.create(c, { preserve: true });

@@ -128,6 +128,8 @@
     birdSize: 1,                    // how near they are: 1 = far away and small, more = nearer (larger, wider apart, quicker across the frame), as far as the frame has room for the flock
     birdActivity: 0.4,              // how lively: 0 = a slow, calm body that mostly glides, 1 = a quick one that ripples, swings wider through its turns and keeps beating its wings
     birdChaos: 0.5,                 // how loose: 0 = one body that only bends and rolls; more = it draws out into a ribbon and gathers again, grows denser and looser, and now and then breaks in two and closes up
+    birdAt: null,                   // where it keeps to: [across, down], shares of the frame from its left and from its top. null = it has the whole sky
+    birdRange: 1,                   // how far it roams from there: 1 = as far as the frame lets it around that place, 0 = as near as a flock of its size can keep
     birdSeed: 1,                    // which flock: another whole number gives other birds on another path
     stars: 0.7,                     // how deep the night's stars go: 0 = none, 1 = everything the eye could see on a dark night
     twinkle: 0.6,                   // how much they shimmer: 0 = still, 1 = as on an ordinary clear night
@@ -135,6 +137,7 @@
     aurora: 0,                      // the polar lights: 0 = none (and nothing is drawn or worked out for them), 1 = a bright display
     auroraActivity: 0.4,            // their shape: 0 = one quiet, even arc; 1 = rayed, folded bands, taller and quicker
     auroraHeight: 0.5,              // where they stand: 0 = low over the horizon towards the pole, 1 = up to the zenith
+    auroraAt: null,                 // or a place on the frame: [across, down], shares of it from its left and from its top. The display is turned to stand there, whichever way the pole is, and its main arc's lower edge is put at that height. null = towards the pole, as high as auroraHeight says
     auroraFringe: 0.5,              // the red above the green, and the pink under it when they are active: 0 = green only
     auroraShift: 0,                 // which stretch of the arcs is in view: slides them along, in km (as if you walked east)
     auroraPace: 1                   // how fast they move: 1 = as in nature, which is slow; 30 = as in a time-lapse; 0 = they stand still
@@ -657,6 +660,7 @@
   var AUR_ROWS = 16;           // heights at which the sky under the lights is sampled
   var AUR_PATH = 5;            // the most a curtain seen edge on gains over the same curtain seen side on
   var AUR_ENDS = [700, 1500];  // km from the middle of an arc along it: between these it fades out
+  var AUR_FAR = [900, 99];     // km: how far off the main arc passes at look.auroraHeight 0 and at 1
   var AUR_MOST = 1.8;          // the light never passes this (in display units before the tone curve): bright, not white
   var AUR_FINE = 1.6;          // detail finer than about four pixels is faded out instead of flickering (radians of phase a pixel)
   var AUR_WARP = [0.5, 0.3];   // how unevenly the rays are spaced: they bunch and spread by these shares (together below 1)
@@ -728,6 +732,20 @@
     /* towards the pole, and how far the Earth's field leans from the vertical there (a dipole's, by the latitude) */
     var lean = Math.min(0.5, 0.5 / Math.tan(Math.max(Math.abs(sc.latitude), 25) * DEG));
     A.pole = [0, sc.latitude < 0 ? -1 : 1, lean, G.dome ? 1 : 0];
+    /* how far off the main arc passes, km: from 900 (low over the horizon) to 99 (its border half way up, its rays at the zenith) */
+    var Y0 = AUR_FAR[0] * Math.pow(AUR_FAR[1] / AUR_FAR[0], hgt), place = look.auroraAt;
+    if (place && isFinite(place[0]) && isFinite(place[1])) {
+      /* Or they are given a place on the frame (look.auroraAt). Then the display is turned about the vertical until
+         its middle, where an arc comes nearest and stands highest, is seen in the direction that point of the frame
+         looks in; and the main arc is as far off as puts its lower edge at the height that point looks up at. The
+         arc is kept within the distances above, so a point higher than about half way up the sky gives the nearest
+         one, and a point at the horizon or under it the farthest. */
+      auroraSight(A, clamp(place[0], 0, 1) * W, clamp(place[1], 0, 1) * H, aurV);
+      var run = Math.sqrt(aurV[0] * aurV[0] + aurV[1] * aurV[1]);
+      if (run > 1e-6) { A.pole[0] = aurV[0] / run; A.pole[1] = aurV[1] / run; }
+      var slope = 1 / (run / Math.max(aurV[2], 0.02) + lean), low = EARTH / (EARTH + 105 - 5 * act);
+      Y0 = clamp(EARTH * (Math.acos(low / Math.sqrt(1 + slope * slope)) - Math.atan(slope)), AUR_FAR[1], AUR_FAR[0]);
+    }
     var air = auroraAir();
     A.air = [air[0], air[1], air[2], sky.look.grain];
     A.tint = [gain, fringe * (0.1 + 0.2 * act), fringe * 0.5 * smoothstep(0.35, 1, act), AUR_DIM * clamp(look.mesopic, 0, 1)];   // light; red and pink against the green; colour lost when dim
@@ -762,7 +780,7 @@
     A.live = seen >= AUR_LIVE && pace > 0;
     /* the curtains. Y: how far off the arc passes, km. w: how thick the curtain is. Then how bright, the height of
        its brightest part, how fast it fades below and above that, how strong its rays are, how much red it has. */
-    var Y0 = 900 * Math.pow(0.11, hgt), quick = 0.5 + act;
+    var quick = 0.5 + act;
     var defs = [
       { Y: Y0, w: 2, bright: 1, at: 105 - 5 * act, below: 2.6, above: 20 + 10 * act, rays: 1, red: 1 },
       { Y: Y0 * 1.5 + 70, w: 2, bright: 0.35 * smoothstep(0.55, 0.95, act), at: 106, below: 3, above: 18 + 8 * act, rays: 0.8, red: 0.9 },        // beyond: lower in the sky
@@ -814,6 +832,18 @@
     return A;
   }
 
+  /* where a point of the frame looks: o = east, north, up (a direction of length 1). The frame's own camera, as in
+     auroraLook() below, which the pixels go through. */
+  function auroraSight(A, x, y, o) {
+    if (A.pole[3] < 0.5) {
+      var p = (x - A.frame[0]) / A.frame[2], q = (A.frame[1] - y) / A.frame[2], k = 2 / (1 + p * p + q * q), a = k * p, b = k * q, c = k - 1;
+      o[0] = a * A.camR[0] + b * A.camU[0] + c * A.camF[0]; o[1] = a * A.camR[1] + b * A.camU[1] + c * A.camF[1]; o[2] = a * A.camR[2] + b * A.camU[2] + c * A.camF[2];
+    } else {
+      var px = (x - A.frame[0]) / A.frame[2], py = (y - A.frame[1]) / A.frame[2], rho = Math.max(Math.sqrt(px * px + py * py), 1e-6);
+      var el = 1.5707963 * Math.pow(Math.max(1 - rho / A.frame[3], 0), A.frame2[1]), ce = Math.cos(el), ux = px / rho, uy = -py / rho;
+      o[0] = ce * (A.camR[0] * ux + A.camR[1] * uy); o[1] = ce * (A.camR[0] * uy - A.camR[1] * ux); o[2] = Math.sin(el);
+    }
+  }
   /* where a pixel looks, as the slope of its line of sight (east and north per unit of height), measured from the
      magnetic zenith instead of the zenith: in that measure a curtain that hangs along the field stands upright.
      o = [east, north, the frame's own height for the pixel (0 at the horizon line, 1 at the top), how far it looks up].
@@ -1088,6 +1118,7 @@
   var BIRD_CELLS = 65536;      // the cells the birds are sorted into to find the ones near each: no more than this
   var BIRD_ROUND_CELLS = [0, 0, 0, 1, 0, 0, -1, 1, 0, 0, 1, 0, 1, 1, 0, -1, -1, 1, 0, -1, 1, 1, -1, 1, -1, 0, 1, 0, 0, 1, 1, 0, 1, -1, 1, 1, 0, 1, 1, 1, 1, 1];      // a cell and half of the cells round it: every pair of cells once
   var BIRD_SHAPES = [1.0265, 1.075]; // the shapes of room a flock is given, longer side over shorter: 1, then this, then each this much longer. The usual formats (4:5, 9:16, 16:9, phone screens, 4:3, 3:2, 16:10, 2:1) are one in a hundred or more from a step
+  var BIRD_PLACE = [3, 2];   // a flock that is given a place keeps a room of at least this many of its own half-widths to either side of it, and so many above and below
   var BIRD_SEED = 20261221;
   var BIRD_TONE = 0.05;        // a bird's own light against the sky's behind it: a dark shape, not a black one
   var BIRD_GREY = 0.35;        // how much of the sky's colour that dark shape loses
@@ -1157,8 +1188,8 @@
       var u = du * (0.7 * birdSin(theta + ph[3]) + 0.3 * birdSin(2 * theta + ph[4])) + size * r * (e1 * c - e2 * s) / uAll;
       var v = dv * (0.7 * birdSin(theta + ph[5]) + 0.3 * birdSin(2 * theta + ph[6])) + size * r * (e1 * s + e2 * c) / vAll;
       var h = h0 + hs * (0.6 * birdSin(theta + ph[7]) + 0.3 * birdSin(2 * theta + ph[8]) + 0.1 * birdSin(3 * theta + ph[9])) + ht * birdSin(w + ph[12]);
-      if (S.dome) { out[2] = far + B.deep * h; out[0] = B.wide * u * out[2] / far; out[1] = B.wide * v * out[2] / far; }
-      else { out[1] = far + B.deep * v; out[0] = B.wide * u * out[1] / far; out[2] = (B.mid + B.high * h) * (1 + B.slope * (out[1] / far - 1)); }
+      if (S.dome) { out[2] = far + B.deep * h; out[0] = B.wide * u * out[2] / far; out[1] = B.wide * v * out[2] / far; if (B.at) { out[0] += B.at[0] * out[2] / far; out[1] += B.at[1] * out[2] / far; } }
+      else { out[1] = far + B.deep * v; out[0] = B.wide * u * out[1] / far; out[2] = (B.mid + B.high * h) * (1 + B.slope * (out[1] / far - 1)); if (B.at) out[0] += B.at[0] * out[1] / far; }
     }
     var M = (eight ? 256 : 128) * (m + 1), cum = new Float64Array(M + 1), pts = new Float64Array((M + 1) * 3), p = [0, 0, 0];
     function measure(s) {
@@ -1222,7 +1253,7 @@
   function flockSeen(at, across, along, nearest) { var e = at / BIRD_FAR; return BIRD_FAR / nearest * Math.sqrt(across * across + along * along * e * e); }
 
   /* A flock: everything that is fixed for one shape of frame, one set of settings and one length of round. */
-  function flockMake(dome, A, B, n, near, act, seed, L, chaos) {
+  function flockMake(dome, A, B, n, near, act, seed, L, chaos, at) {
     var TAU = 2 * Math.PI, rnd = birdRandom(Math.imul(seed | 0, 0x9E3779B1) ^ BIRD_SEED), i, j;
     /* The flock is a stream: longer than it is wide and wider than it is tall. Its half-width, half-length and
        half-height in wingspans, for the room its birds keep (the cube root of their number, by Newton) */
@@ -1239,7 +1270,7 @@
     var asked = BIRD_SPAN * near * Math.min(1, BIRD_WIDE / wide);
     var K = Math.max(8, Math.round(L * BIRD_HZ)), dt = L / K, KF = Math.min(K, Math.max(1, Math.round(clamp(L / 5, BIRD_EASE[0], BIRD_EASE[1]) / dt)));
     var S = { dome: dome, A: A, B: B, n: n, L: L, K: K, dt: dt, KF: KF, far: BIRD_FAR, deep: BIRD_DEEP };
-    var rnd0 = rnd.state(), wheel = mix(30, 13, act);
+    var rnd0 = rnd.state(), wheel = mix(30, 13, act), own = wide * Math.min(asked, room);      // the stream's half-width as the whole frame would have it, in units
     function ok(p) { return p.bend * tight * S.wide <= 1 / 0.88; }             // no turn on it tighter than the flock can follow as one body
     /* The flock laid out for a wingspan of `span`: its measures, how it flies, the room it has and its track.
        Says whether the frame has room for a track it can fly. */
@@ -1250,18 +1281,42 @@
          its middle), from `mid - high` to `mid + high` above the horizon, `deep` towards and away. It is the frame's
          sky, less what the stream is seen to take up beside its track (flockSeen): so the whole flock stays inside the
          edges by where it is led, and the edges themselves seldom have to turn a bird back. */
-      var out = 1.4 * S.wide, up = 1.4 * S.tall;
+      /* A flock that is given a place (at: across and up from the middle of the room, in units, and a range) has
+         less of it: the largest room about that place that the sky has, no more than `range` of the whole, and no
+         less than a flock of its size needs to turn in (BIRD_PLACE). Where the place is too near an edge for that,
+         the room is as near it as it fits. The frame's edges stay where they are: that room is where the flock
+         is led, not a wall. */
+      var out = 1.4 * S.wide, up = 1.4 * S.tall, all, least, reach, off = null;
       if (!dome) {
         var low = 0.14 * B, top = B - 0.06, lowest = low + flockSeen(low, up, out, nearest), highest = top - flockSeen(top, up, out, nearest);
         if (highest < lowest) lowest = highest = (lowest + highest) / 2;
+        all = Math.max(0.03, side - flockSeen(side, out, out, nearest));
+        if (at) {
+          var ax = at[0] === null ? 0 : at[0], centre = (lowest + highest) / 2, tallAll = (highest - lowest) / 2, ay = at[1] === null ? centre : at[1];
+          least = Math.min(all, BIRD_PLACE[0] * own); reach = Math.max(least, Math.min(at[2] * all, all - Math.abs(ax)));
+          off = [clamp(ax, reach - all, all - reach), 0]; all = reach;
+          least = Math.min(tallAll, BIRD_PLACE[1] * own); reach = Math.max(least, Math.min(at[2] * tallAll, tallAll - Math.abs(ay - centre)));
+          ay = clamp(ay, lowest + reach, highest - reach); lowest = ay - reach; highest = ay + reach;
+          S.placed = { x: off[0], y: ay, wide: all, tall: reach };      // where it is led: the middle of that room as the camera sees it, and how far it reaches
+        }
         /* The track is level where the sky part of the frame is tall enough for that: a flock that comes nearer is
            then seen higher and one that goes away sinks towards the horizon, as they are. Where it is not, the
            track rises towards the camera's line of sight as it goes away, by the least share (slope) that fits. */
         var c = (lowest + highest) / 2, half = (highest - lowest) / 2, reachD = depth / BIRD_FAR, slope = 0, hn, hf;
         for (;;) { hn = (c + half) * (1 - reachD) / (1 - slope * reachD); hf = (c - half) * (1 + reachD) / (1 + slope * reachD); if (hn - hf >= 0.5 * half || slope >= 1) break; slope = Math.min(1, slope + 0.05); }
-        S.box = { wide: Math.max(0.03, side - flockSeen(side, out, out, nearest)), mid: (hn + hf) / 2, high: Math.max(0, hn - hf) / 2, slope: slope, deep: depth };
+        S.box = { wide: all, mid: (hn + hf) / 2, high: Math.max(0, hn - hf) / 2, slope: slope, deep: depth, at: off };
         S.floor = 0.06 * B;
-      } else S.box = { wide: Math.max(0.03, side - flockSeen(side, out, up, nearest)), deep: depth };
+      } else {
+        all = Math.max(0.03, side - flockSeen(side, out, up, nearest));
+        if (at) {
+          var bx = at[0] === null ? 0 : at[0], by = at[1] === null ? 0 : at[1], away = Math.sqrt(bx * bx + by * by);
+          least = Math.min(all, BIRD_PLACE[0] * own); reach = Math.max(least, Math.min(at[2] * all, all - away));
+          var held = away > all - reach ? (all - reach) / away : 1;
+          off = [bx * held, by * held]; all = reach;
+          S.placed = { x: off[0], y: off[1], wide: all, tall: all };
+        }
+        S.box = { wide: all, deep: depth, at: off };
+      }
       /* The track: figures of eight where a round is long enough and the room wide enough for one whose halves the
          flock can follow, wheels otherwise. */
       var uAll = S.box.wide, vAll = dome ? S.box.wide : S.box.deep, fits = 0.88 * Math.min(Math.max(uAll, vAll), Math.min(uAll, vAll) / BIRD_EIGHT), least = tight * S.wide / 0.46;
@@ -1864,13 +1919,18 @@
       var wide = U.width > U.height, rung = flockShape(U.width, U.height);
       A = wide ? rung : 1; B = Math.floor(U.options.horizon * 100 + 1e-6) / 100 * (wide ? 1 : rung);     // the horizon line, to a hundredth of the height
     }
-    return { dome: G.dome, A: A, B: B, n: n, near: near, act: act, seed: seed, L: L, chaos: chaos, key: [G.dome ? 1 : 0, A, B, n, near, act, seed, L, chaos].join(' ') };
+    /* its place, if it is given one: across and up from the middle of its room (the frame's middle and the horizon
+       line; the disc's middle), in the flock's units, to a thousandth; and how far it roams, to a hundredth */
+    var place = look.birdAt, range = look.birdRange === undefined || look.birdRange === null ? 1 : Math.round(clamp(+look.birdRange || 0, 0, 1) * 100) / 100, at = null;
+    if (place && isFinite(place[0]) && isFinite(place[1])) at = [Math.round((clamp(place[0], 0, 1) * U.width - G.cx) / G.unit * 1000) / 1000, Math.round((G.cy - clamp(place[1], 0, 1) * U.height) / G.unit * 1000) / 1000, range];
+    else if (range < 1) at = [null, null, range];
+    return { dome: G.dome, A: A, B: B, n: n, near: near, act: act, seed: seed, L: L, chaos: chaos, at: at, key: [G.dome ? 1 : 0, A, B, n, near, act, seed, L, chaos].join(' ') + (at ? ' at ' + at.join(' ') : '') };
   }
   /* The flock of a frame: made once for each shape of room, set of settings and length of round, then kept. */
   function flockOf(U, G) {
     var ask = flockAsk(U, G), key = ask.key, i;
     for (i = 0; i < FLOCKS.length; i++) if (FLOCKS[i].key === key) { var S = FLOCKS.splice(i, 1)[0]; FLOCKS.unshift(S); return S; }
-    var made = flockMake(ask.dome, ask.A, ask.B, ask.n, ask.near, ask.act, ask.seed, ask.L, ask.chaos);
+    var made = flockMake(ask.dome, ask.A, ask.B, ask.n, ask.near, ask.act, ask.seed, ask.L, ask.chaos, ask.at);
     made.key = key; FLOCKS.unshift(made);
     /* no more than eight are kept, and no more than BIRD_HELD birds in all, but always the one just made */
     var held = 0;

@@ -205,6 +205,12 @@ input[type="range"]:not(.scrub)::-moz-range-thumb { width: 14px; height: 14px; b
       <div class="row"><label for="birdSize">How near</label><input id="birdSize" type="range" min="0.5" max="3" step="0.05"><span class="val" id="birdSize-v"></span></div>
       <div class="row"><label for="birdActivity">How lively</label><input id="birdActivity" type="range" min="0" max="1" step="0.01"><span class="val" id="birdActivity-v"></span></div>
       <div class="row"><label for="birdChaos">How chaotic</label><input id="birdChaos" type="range" min="0" max="1" step="0.01"><span class="val" id="birdChaos-v"></span></div>
+      <div class="row"><label for="birdAtX">Where: across</label><input id="birdAtX" type="range" min="0" max="1" step="0.01"><span class="val" id="birdAtX-v"></span></div>
+      <div class="row"><label for="birdAtY">Where: down</label><input id="birdAtY" type="range" min="0" max="1" step="0.01"><span class="val" id="birdAtY-v"></span></div>
+      <div class="row"><label for="birdRange">How far it roams</label><input id="birdRange" type="range" min="0" max="1" step="0.01"><span class="val" id="birdRange-v"></span></div>
+      <div class="chips">
+        <button class="chip" id="birds-anywhere" type="button">Give it the whole sky</button>
+      </div>
       <p class="note" id="birds-note"></p>
     </section>
 
@@ -231,16 +237,19 @@ input[type="range"]:not(.scrub)::-moz-range-thumb { width: 14px; height: 14px; b
 
     <section>
       <h2>Polar lights</h2>
-      <div class="row"><label for="aurora">Strength</label><input id="aurora" type="range" min="0" max="1" step="0.01"><span class="val" id="aurora-v"></span></div>
+      <div class="row"><label for="aurora">Intensity</label><input id="aurora" type="range" min="0" max="1" step="0.01"><span class="val" id="aurora-v"></span></div>
       <div class="row"><label for="auroraActivity">Activity</label><input id="auroraActivity" type="range" min="0" max="1" step="0.01"><span class="val" id="auroraActivity-v"></span></div>
       <div class="row"><label for="auroraHeight">Height</label><input id="auroraHeight" type="range" min="0" max="1" step="0.01"><span class="val" id="auroraHeight-v"></span></div>
+      <div class="row"><label for="auroraAtX">Where: across</label><input id="auroraAtX" type="range" min="0" max="1" step="0.01"><span class="val" id="auroraAtX-v"></span></div>
+      <div class="row"><label for="auroraAtY">Where: down</label><input id="auroraAtY" type="range" min="0" max="1" step="0.01"><span class="val" id="auroraAtY-v"></span></div>
       <div class="row"><label for="auroraFringe">Red fringe</label><input id="auroraFringe" type="range" min="0" max="1" step="0.01"><span class="val" id="auroraFringe-v"></span></div>
       <div class="row"><label for="auroraShift">Along the arc</label><input id="auroraShift" type="range" min="0" max="3000" step="10"><span class="val" id="auroraShift-v"></span></div>
       <div class="row"><label for="auroraPace">Pace</label><input id="auroraPace" type="range" min="0" max="60" step="1"><span class="val" id="auroraPace-v"></span></div>
       <div class="chips">
         <button class="chip" id="polar" type="button">Take me to a polar night</button>
+        <button class="chip" id="lights-pole" type="button">Towards the pole</button>
       </div>
-      <p class="note" id="lights-note">Off until Strength is above zero. They show in a dark sky only, towards the pole: look north, or south below the equator.</p>
+      <p class="note" id="lights-note">Off until Intensity is above zero. They show in a dark sky only, towards the pole: look north, or south below the equator.</p>
     </section>
 
     <section>
@@ -274,7 +283,7 @@ input[type="range"]:not(.scrub)::-moz-range-thumb { width: 14px; height: 14px; b
       <h2>What this is</h2>
       <p class="note">The colours come from a physical model of clear air: sunlight scattered by air and haze and filtered by ozone, worked out once and stored as a small table. The look on top is art direction. Times are solar time: 12:00 is the sun at its highest.</p>
       <p class="note">The stars are a generated field, not the real constellations. It has as many stars of each brightness as the real sky. They turn about the pole as the hours pass, dim and redden towards the horizon, and come out at dusk brightest first. In this small frame they are drawn finer than in a saved picture.</p>
-      <p class="note">The polar lights are worked out as curtains of light 100 to 300 km up, seen from the ground: green below, red above, rays along the Earth&rsquo;s field. Activity takes them from one even arc to folded, rayed bands; Height moves them from the horizon to overhead; Along the arc slides a different stretch into view; Pace is how fast they move: 1 is as in nature, which is slow, and 30 is as in a time-lapse. Where and when lights really appear is not modelled: they are drawn wherever you ask for them.</p>
+      <p class="note">The polar lights are worked out as curtains of light 100 to 300 km up, seen from the ground: green below, red above, rays along the Earth&rsquo;s field. Activity takes them from one even arc to folded, rayed bands; Height moves them from the horizon to overhead; the two Where sliders put them at a place on the frame instead, whichever way it looks (Height is then not used); Along the arc slides a different stretch into view; Pace is how fast they move: 1 is as in nature, which is slow, and 30 is as in a time-lapse. Where and when lights really appear is not modelled: they are drawn wherever you ask for them.</p>
       <p class="note" id="as-background" hidden><a href="background.html">The sky as the background of a page</a>: the same night behind a heading, text and buttons.</p>
     </section>
   </aside>
@@ -291,7 +300,7 @@ input[type="range"]:not(.scrub)::-moz-range-thumb { width: 14px; height: 14px; b
   var state = {
     hour: 17.5, latitude: 40, dayOfYear: 80,
     playing: !reduce, loop: 'day', seconds: 60, linger: true,
-    flock: { on: false, birds: 600, birdSize: 1, birdActivity: 0.4, birdChaos: 0.5 },
+    flock: { on: false, birds: 600, birdSize: 1, birdActivity: 0.4, birdChaos: 0.5, birdAt: null, birdRange: 1 },
     size: 'phone', lookName: 'tba', facing: 'W', transparent: true,
     look: Sky.merge(Sky.LOOK, Sky.LOOKS.tba),
     view: { mode: 'window', heading: 0, compass: 270, span: 40, top: 90, horizon: 1, curve: 1.5 }
@@ -312,6 +321,7 @@ input[type="range"]:not(.scrub)::-moz-range-thumb { width: 14px; height: 14px; b
   function flockIntoLook() {
     var f = state.flock;
     state.look.birds = f.on ? f.birds : 0; state.look.birdSize = f.on ? f.birdSize : Sky.LOOK.birdSize; state.look.birdActivity = f.on ? f.birdActivity : Sky.LOOK.birdActivity; state.look.birdChaos = f.on ? f.birdChaos : Sky.LOOK.birdChaos;
+    state.look.birdAt = f.on ? f.birdAt : Sky.LOOK.birdAt; state.look.birdRange = f.on ? f.birdRange : Sky.LOOK.birdRange;
   }
   function flockSeen(U) {
     var text = !state.flock.on ? 'Off until the box is ticked, or a slider here is moved. A far flock, dark against the sky\u2019s own light.'
@@ -364,9 +374,9 @@ input[type="range"]:not(.scrub)::-moz-range-thumb { width: 14px; height: 14px; b
     renderer.draw(U);
     /* without a graphics card the lights cost too much to move: they are a still picture there */
     shimmering = !reduce && ((!!U.stars && U.stars.live) || (!!U.aurora && U.aurora.live)) && !(renderer.kind === 'cpu' && U.aurora); lastDraw = now;
-    $('lights-note').textContent = !(state.look.aurora > 0) ? 'Off until Strength is above zero. They show in a dark sky only, towards the pole: look north, or south below the equator.'
+    $('lights-note').textContent = !(state.look.aurora > 0) ? 'Off until Intensity is above zero. They show in a dark sky only, towards the pole: look north, or south below the equator.'
       : !U.aurora || U.aurora.seen < 2 / 255 ? 'The sky is too bright for them at this hour: they show in a dark sky only.'
-      : 'They stand towards the pole: look north, or south below the equator.' + (reduce ? ' Your system asks for less motion, so they stand still.' : '');
+      : (state.look.auroraAt ? 'They stand where the two Where sliders put them, whichever way the frame looks. Their lower edge goes no higher than about half way up the sky.' : 'They stand towards the pole: look north, or south below the equator.') + (reduce ? ' Your system asks for less motion, so they stand still.' : '');
     $('clock').textContent = clock(state.hour);
     $('phase').textContent = Sky.phase(sun.elevation, sun.rising);
     $('sun').textContent = 'sun ' + Math.abs(sun.elevation).toFixed(1) + '° ' + (sun.elevation >= 0 ? 'up' : 'below the horizon');
@@ -453,6 +463,19 @@ input[type="range"]:not(.scrub)::-moz-range-thumb { width: 14px; height: 14px; b
   [['birdSize', function (v) { return v.toFixed(2) + ' \u00d7'; }], ['birdActivity', function (v) { return v.toFixed(2); }], ['birdChaos', function (v) { return v.toFixed(2); }]].forEach(function (b) {
     SLIDERS.push([b[0], function () { return state.flock[b[0]]; }, function (v) { state.flock[b[0]] = v; state.flock.on = true; }, b[1]]);
   });
+  /* a place on the frame, for the flock and for the lights: two sliders each. Until one of them is moved there is no
+     place (the flock has the whole sky, the lights stand towards the pole); a chip takes the place away again. */
+  var PLACE_UNSET = [0.5, 0.45];
+  function placeSliders(id, get, set, unset) {
+    [0, 1].forEach(function (axis) {
+      SLIDERS.push([id + (axis ? 'Y' : 'X'), function () { var at = get(); return at ? at[axis] : PLACE_UNSET[axis]; },
+        function (v) { var at = (get() || PLACE_UNSET).slice(); at[axis] = v; set(at); },
+        function (v) { return get() ? Math.round(v * 100) + '%' : unset; }]);
+    });
+  }
+  placeSliders('birdAt', function () { return state.flock.birdAt; }, function (at) { state.flock.birdAt = at; state.flock.on = true; }, 'free');
+  SLIDERS.push(['birdRange', function () { return state.flock.birdRange; }, function (v) { state.flock.birdRange = v; state.flock.on = true; }, function (v) { return Math.round(v * 100) + '%'; }]);
+  placeSliders('auroraAt', function () { return state.look.auroraAt; }, function (at) { state.look.auroraAt = at; }, 'pole');
   ['exposure', 'saturation', 'teal', 'glow', 'duskContrast', 'dayContrast', 'nightKey', 'stars', 'twinkle', 'starSize', 'grain'].forEach(function (key) {
     SLIDERS.push([key, function () { return state.look[key]; }, function (v) { state.look[key] = v; state.lookName = ''; },
       function (v) { return key === 'exposure' ? (v > 0 ? '+' : '') + v.toFixed(2) : key === 'nightKey' || key === 'grain' ? v.toFixed(3) : v.toFixed(2); }]);
@@ -485,7 +508,7 @@ input[type="range"]:not(.scrub)::-moz-range-thumb { width: 14px; height: 14px; b
   $('facing').addEventListener('change', function () { state.facing = this.value; state.view.heading = FACING[this.value][0]; state.view.compass = FACING[this.value][1]; refresh(); });
   $('looks').addEventListener('click', function (e) {
     var name = e.target.getAttribute && e.target.getAttribute('data-look'); if (!name) return;
-    var lights = {}; LIGHTS.forEach(function (key) { lights[key] = state.look[key]; });
+    var lights = { auroraAt: state.look.auroraAt }; LIGHTS.forEach(function (key) { lights[key] = state.look[key]; });
     state.look = Sky.merge(Sky.merge(Sky.LOOK, Sky.LOOKS[name]), lights); state.lookName = name; refresh();
   });
   /* a place and an hour where the lights belong: the far north in midwinter, late evening, looking north, the clock standing still */
@@ -495,6 +518,8 @@ input[type="range"]:not(.scrub)::-moz-range-thumb { width: 14px; height: 14px; b
     if (!(state.look.aurora > 0)) state.look.aurora = 0.6;
     rebuildPace(); refresh();
   });
+  $('lights-pole').addEventListener('click', function () { state.look.auroraAt = null; refresh(); });
+  $('birds-anywhere').addEventListener('click', function () { state.flock.birdAt = null; state.flock.birdRange = 1; refresh(); });
   $('seasons').addEventListener('click', function (e) {
     var doy = e.target.getAttribute && e.target.getAttribute('data-doy'); if (!doy) return;
     state.dayOfYear = +doy; rebuildPace(); refresh();
