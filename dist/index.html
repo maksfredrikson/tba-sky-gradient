@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>TBA Sky Gradient</title>
-<meta name="claude:search" content="A live model of the clear, cloudless sky across 24 hours, made for The Breathing App. Scrub the day or play it as a loop, change place, season, framing and colour look, see it at phone size, and save stills, video and gradient stops. At night the stars come out, turn slowly and shimmer. A dark page with a tall sky frame, a strip showing the whole day, and a column of sliders. Also a sky gradient simulator, a day and night cycle, sunset and twilight colours, a starry night background.">
+<meta name="claude:search" content="A live model of the clear, cloudless sky across 24 hours, made for The Breathing App. Scrub the day or play it as a loop, change place, season, framing and colour look, see it at phone size, and save stills, video and gradient stops. At night the stars come out, turn slowly and shimmer, and polar lights can be switched on: green curtains with rays and a red fringe, moving slowly. A dark page with a tall sky frame, a strip showing the whole day, and a column of sliders. Also a sky gradient simulator, a day and night cycle, sunset and twilight colours, a starry night background, northern lights, aurora borealis.">
 <link rel="icon" href="data:,">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -187,6 +187,8 @@ input[type="range"]:not(.scrub)::-moz-range-thumb { width: 14px; height: 14px; b
         <option value="E">East, where the sun rises</option>
         <option value="S">South</option>
         <option value="N">North</option>
+        <option value="NE">North-east</option>
+        <option value="NW">North-west</option>
         <option value="sun">Always toward the sun</option>
         <option value="side">Always side on to the sun</option>
         <option value="away">Always away from the sun</option>
@@ -218,6 +220,20 @@ input[type="range"]:not(.scrub)::-moz-range-thumb { width: 14px; height: 14px; b
     </section>
 
     <section>
+      <h2>Polar lights</h2>
+      <div class="row"><label for="aurora">Strength</label><input id="aurora" type="range" min="0" max="1" step="0.01"><span class="val" id="aurora-v"></span></div>
+      <div class="row"><label for="auroraActivity">Activity</label><input id="auroraActivity" type="range" min="0" max="1" step="0.01"><span class="val" id="auroraActivity-v"></span></div>
+      <div class="row"><label for="auroraHeight">Height</label><input id="auroraHeight" type="range" min="0" max="1" step="0.01"><span class="val" id="auroraHeight-v"></span></div>
+      <div class="row"><label for="auroraFringe">Red fringe</label><input id="auroraFringe" type="range" min="0" max="1" step="0.01"><span class="val" id="auroraFringe-v"></span></div>
+      <div class="row"><label for="auroraShift">Along the arc</label><input id="auroraShift" type="range" min="0" max="3000" step="10"><span class="val" id="auroraShift-v"></span></div>
+      <div class="row"><label for="auroraPace">Pace</label><input id="auroraPace" type="range" min="0" max="60" step="1"><span class="val" id="auroraPace-v"></span></div>
+      <div class="chips">
+        <button class="chip" id="polar" type="button">Take me to a polar night</button>
+      </div>
+      <p class="note" id="lights-note">Off until Strength is above zero. They show in a dark sky only, towards the pole: look north, or south below the equator.</p>
+    </section>
+
+    <section>
       <h2>Save</h2>
       <div class="chips">
         <button class="btn" id="save-png" type="button">Still (PNG)</button>
@@ -234,7 +250,7 @@ input[type="range"]:not(.scrub)::-moz-range-thumb { width: 14px; height: 14px; b
         <option value="30" selected>30</option>
         <option value="60">60</option>
       </select></div>
-      <p class="note">Both are saved at the full size chosen under Frame. The video is the run chosen under the sky: the whole day loops without a seam, and so does &ldquo;this moment only&rdquo;, where the clock stands still and the stars shimmer. Video always carries a little grain, because a video encoder turns a dark smooth sky into bands without it.</p>
+      <p class="note">Both are saved at the full size chosen under Frame. The video is the run chosen under the sky: the whole day loops without a seam, and so does &ldquo;this moment only&rdquo;, where the clock stands still while the stars shimmer and the polar lights move. Video always carries a little grain, because a video encoder turns a dark smooth sky into bands without it.</p>
       <div class="chips">
         <button class="chip" id="copy-css" type="button">Copy CSS gradient</button>
         <button class="chip" id="copy-stops" type="button">Copy gradient stops</button>
@@ -248,6 +264,7 @@ input[type="range"]:not(.scrub)::-moz-range-thumb { width: 14px; height: 14px; b
       <h2>What this is</h2>
       <p class="note">The colours come from a physical model of clear air: sunlight scattered by air and haze and filtered by ozone, worked out once and stored as a small table. The look on top is art direction. Times are solar time: 12:00 is the sun at its highest.</p>
       <p class="note">The stars are a generated field, not the real constellations. It has as many stars of each brightness as the real sky. They turn about the pole as the hours pass, dim and redden towards the horizon, and come out at dusk brightest first. In this small frame they are drawn finer than in a saved picture.</p>
+      <p class="note">The polar lights are worked out as curtains of light 100 to 300 km up, seen from the ground: green below, red above, rays along the Earth&rsquo;s field. Activity takes them from one even arc to folded, rayed bands; Height moves them from the horizon to overhead; Along the arc slides a different stretch into view; Pace is how fast they move: 1 is as in nature, which is slow, and 30 is as in a time-lapse. Where and when lights really appear is not modelled: they are drawn wherever you ask for them.</p>
       <p class="note" id="as-background" hidden><a href="background.html">The sky as the background of a page</a>: the same night behind a heading, text and buttons.</p>
     </section>
   </aside>
@@ -268,10 +285,11 @@ input[type="range"]:not(.scrub)::-moz-range-thumb { width: 14px; height: 14px; b
     look: Sky.merge(Sky.LOOK, Sky.LOOKS.tba),
     view: { mode: 'window', heading: 0, compass: 270, span: 40, top: 90, horizon: 1, curve: 1.5 }
   };
-  var FACING = { W: [0, 270], E: [0, 90], S: [0, 180], N: [0, 0], sun: [0, null], side: [90, null], away: [180, null] };
+  var FACING = { W: [0, 270], E: [0, 90], S: [0, 180], N: [0, 0], NE: [0, 45], NW: [0, 315], sun: [0, null], side: [90, null], away: [180, null] };
   var canvas = $('sky'), frame = $('frame'), wrap = $('wrap'), app = $('app');
   var renderer = GL.create(canvas), dirty = true, stripDirty = true, clean = false, pace = null, u = 0, frameCount = 0;
   var passed = 0, shimmering = false, lastDraw = 0, pixelScale = 1;      // for the stars: see draw()
+  var LIGHTS = ['aurora', 'auroraActivity', 'auroraHeight', 'auroraFringe', 'auroraShift', 'auroraPace'], drawnTime = 0;      // the polar lights are a layer of their own, kept when the colour look changes
   if (renderer.kind === 'cpu') renderer.scale = 0.2;
 
   function sizeNow() { var i; for (i = 0; i < Ex.SIZES.length; i++) if (Ex.SIZES[i].id === state.size) return Ex.SIZES[i]; return Ex.SIZES[0]; }
@@ -280,7 +298,9 @@ input[type="range"]:not(.scrub)::-moz-range-thumb { width: 14px; height: 14px; b
   function sceneBrief() {
     var look = {}, k;
     for (k in state.look) if (JSON.stringify(state.look[k]) !== JSON.stringify(Sky.LOOK[k])) look[k] = state.look[k];
-    return { hour: Math.round(state.hour * 1000) / 1000, latitude: state.latitude, dayOfYear: state.dayOfYear, look: look, view: state.view };
+    var brief = { hour: Math.round(state.hour * 1000) / 1000, latitude: state.latitude, dayOfYear: state.dayOfYear, look: look, view: state.view };
+    if (state.look.aurora > 0) brief.time = Math.round(drawnTime * 10) / 10;      // the lights move: this is the moment on screen
+    return brief;
   }
 
   /* ---------- layout ---------- */
@@ -304,12 +324,17 @@ input[type="range"]:not(.scrub)::-moz-range-thumb { width: 14px; height: 14px; b
   function two(n) { return (n < 10 ? '0' : '') + n; }
   function clock(hour) { var m = Math.round(hour * 60) % 1440; return two(Math.floor(m / 60)) + ':' + two(m % 60); }
   function draw(now) {
-    /* the stars shimmer on the page's own clock, also while the day stands still; a played day gives them short streaks */
+    /* the stars shimmer and the polar lights move on the page's own clock, also while the day stands still; a played day
+       gives the stars short streaks */
     var s = scene();
-    s.time = reduce ? 0 : now / 1000; s.trail = state.playing ? passed : 0; s.pixelScale = pixelScale;
+    s.time = drawnTime = reduce ? 0 : now / 1000; s.trail = state.playing ? passed : 0; s.pixelScale = pixelScale;
     var U = Sky.frame(s, canvas.width, canvas.height, state.playing ? frameCount % 4096 : 0), sun = U.sunPosition;
     renderer.draw(U);
-    shimmering = !reduce && !!U.stars && U.stars.live; lastDraw = now;
+    /* without a graphics card the lights cost too much to move: they are a still picture there */
+    shimmering = !reduce && ((!!U.stars && U.stars.live) || (!!U.aurora && U.aurora.live)) && !(renderer.kind === 'cpu' && U.aurora); lastDraw = now;
+    $('lights-note').textContent = !(state.look.aurora > 0) ? 'Off until Strength is above zero. They show in a dark sky only, towards the pole: look north, or south below the equator.'
+      : !U.aurora || U.aurora.seen < 2 / 255 ? 'The sky is too bright for them at this hour: they show in a dark sky only.'
+      : 'They stand towards the pole: look north, or south below the equator.' + (reduce ? ' Your system asks for less motion, so they stand still.' : '');
     $('clock').textContent = clock(state.hour);
     $('phase').textContent = Sky.phase(sun.elevation, sun.rising);
     $('sun').textContent = 'sun ' + Math.abs(sun.elevation).toFixed(1) + '° ' + (sun.elevation >= 0 ? 'up' : 'below the horizon');
@@ -364,7 +389,7 @@ input[type="range"]:not(.scrub)::-moz-range-thumb { width: 14px; height: 14px; b
       if (!again) { passed = Math.abs(state.hour - before); if (passed > 12) passed = 24 - passed; }
       dirty = true; frameCount++;
     } else passed = 0;
-    if (shimmering && now - lastDraw > 30) dirty = true;      // the stars alone: about thirty pictures a second is plenty
+    if (shimmering && now - lastDraw > 30) dirty = true;      // the stars and the lights alone: about thirty pictures a second is plenty
     if (stripDirty) { stripDirty = false; drawStrip(); }
     if (dirty) { dirty = false; draw(now); fpsFrames++; }
     if (now - fpsSince > 1000) {
@@ -390,6 +415,10 @@ input[type="range"]:not(.scrub)::-moz-range-thumb { width: 14px; height: 14px; b
     SLIDERS.push([key, function () { return state.look[key]; }, function (v) { state.look[key] = v; state.lookName = ''; },
       function (v) { return key === 'exposure' ? (v > 0 ? '+' : '') + v.toFixed(2) : key === 'nightKey' || key === 'grain' ? v.toFixed(3) : v.toFixed(2); }]);
   });
+  LIGHTS.forEach(function (key) {
+    SLIDERS.push([key, function () { return state.look[key]; }, function (v) { state.look[key] = v; },
+      function (v) { return key === 'aurora' ? (v > 0 ? v.toFixed(2) : 'off') : key === 'auroraShift' ? Math.round(v) + ' km' : key === 'auroraPace' ? (v > 0 ? Math.round(v) + ' \u00d7' : 'still') : v.toFixed(2); }]);
+  });
   function refresh() {
     SLIDERS.forEach(function (s) { $(s[0]).value = s[1](); $(s[0] + '-v').textContent = s[3](+s[1]()); });
     $('mesopic').checked = state.look.mesopic > 0.5; $('dither').checked = state.look.dither > 0.5;
@@ -412,7 +441,15 @@ input[type="range"]:not(.scrub)::-moz-range-thumb { width: 14px; height: 14px; b
   $('facing').addEventListener('change', function () { state.facing = this.value; state.view.heading = FACING[this.value][0]; state.view.compass = FACING[this.value][1]; refresh(); });
   $('looks').addEventListener('click', function (e) {
     var name = e.target.getAttribute && e.target.getAttribute('data-look'); if (!name) return;
-    state.look = Sky.merge(Sky.LOOK, Sky.LOOKS[name]); state.lookName = name; refresh();
+    var lights = {}; LIGHTS.forEach(function (key) { lights[key] = state.look[key]; });
+    state.look = Sky.merge(Sky.merge(Sky.LOOK, Sky.LOOKS[name]), lights); state.lookName = name; refresh();
+  });
+  /* a place and an hour where the lights belong: the far north in midwinter, late evening, looking north, the clock standing still */
+  $('polar').addEventListener('click', function () {
+    state.latitude = 69; state.dayOfYear = 355; state.hour = 22; state.loop = 'hold';
+    state.facing = 'N'; state.view.mode = 'window'; state.view.heading = 0; state.view.compass = 0;
+    if (!(state.look.aurora > 0)) state.look.aurora = 0.6;
+    rebuildPace(); refresh();
   });
   $('seasons').addEventListener('click', function (e) {
     var doy = e.target.getAttribute && e.target.getAttribute('data-doy'); if (!doy) return;
@@ -465,7 +502,7 @@ input[type="range"]:not(.scrub)::-moz-range-thumb { width: 14px; height: 14px; b
   $('save-png').addEventListener('click', async function () {
     if (busy) return; lock(true); status('Making the still.');
     try {
-      var size = sizeNow(), blob = await Ex.still({ scene: scene(), width: size.width, height: size.height });
+      var size = sizeNow(), blob = await Ex.still({ scene: Sky.merge(scene(), { time: drawnTime }), width: size.width, height: size.height });      // the lights as they stand on screen
       status(await save(blob, fileName('png', clock(state.hour).replace(':', ''))));
     } catch (err) { status('The still could not be made: ' + (err && err.message ? err.message : err)); }
     lock(false); dirty = true;

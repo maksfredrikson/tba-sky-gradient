@@ -88,4 +88,6 @@ TbaSky(model: model, hour: 23, look: SkyLook.tba.copyWith(stars: 0.5, twinkle: 0
 
 ## Not ported
 
+The polar lights: the look's `aurora` settings exist only on the web so far, and here the sky is drawn without them. They are a third pass with a shader of their own (`AURORA_SHADER` in `src/sky-gl.js`: plain GLSL with fixed loops, not yet tried as a Flutter fragment shader), fed by `aurora()` in `src/sky-core.js`.
+
 `dayEvents`, `phase`, `pacing`, the CPU picture, `pixelScale` (a small preview of a larger frame; here `pixelRatio` says how fine the screen is) and the page-background helper. The app does not need them to draw. `pacing` (the loop that slows down while the sky is changing) is about forty lines in `src/sky-core.js` if an animated run is wanted in the app.
