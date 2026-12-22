@@ -40,6 +40,8 @@ It runs two tests. `sky_model_test.dart` holds the Dart to the JavaScript's numb
 3. **Then the drawing.** `sky_view_test.dart` paints everything once. If it fails where the code looks right, suspect the test: it was written without a compiler too.
 4. **Then a device**: the list under To check on a device.
 
+Whatever the first run corrects, correct it in this folder and copy from here, so that the app's copy is never the only right one. When the Dart has compiled and its tests have passed, take the "Not compiled, not run" paragraph above and the matching lines of the main README's Not verified down to what is still true.
+
 Written from memory of Flutter's API, so the first places to look if something does not compile or draws wrong:
 
 - `Canvas.drawVertices(vertices, BlendMode.dst, paint)` with a colour at every corner and no shader on the paint (the birds), and `ui.Vertices.raw` given `sublistView` slices of longer lists;
