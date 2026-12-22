@@ -5,6 +5,8 @@
 //
 // One call:   model.frame(const SkyScene(hour: 18.3), width, height)   -> everything a pixel needs
 //             model.starsOf(const SkyScene(hour: 23), width, height)   -> the night's stars, as soft dots to draw over it
+//             model.auroraOf(scene, width, height)                     -> the polar lights, as shaders/aurora.frag takes them
+//             model.birdsOf(scene, width, height)                      -> a flock of birds, as strokes to draw last
 // Or in steps:
 //   1. SkyModel.sunPosition(hour: ...)  or  SkyModel.sunAt(date, latitude, longitude)   -> where the sun is
 //   2. model.prepare(sunElevation, look)                                                -> the sky at that moment
@@ -17,12 +19,15 @@
 
 import 'dart:math' as math;
 import 'dart:typed_data';
-import 'dart:ui' show Color;
+import 'dart:ui' show Color, Offset;
 
 import 'package:flutter/foundation.dart' show immutable;
 import 'package:flutter/services.dart' show AssetBundle, rootBundle;
 
+import 'sky_flock.dart';
 import 'sky_table_meta.dart';
+
+export 'sky_flock.dart' show SkyFlock;
 
 const int _nEl = kSkyTableHeights; // heights per column: elevation 90 * (i / 15)^2 degrees
 const int _nAz = kSkyTableColumns; // columns round the horizon: 0 (towards the sun) to 180 degrees, the far half mirrors
@@ -86,6 +91,20 @@ class SkyLook {
     this.stars = 0.7,
     this.twinkle = 0.6,
     this.starSize = 1.0,
+    this.aurora = 0.0,
+    this.auroraActivity = 0.4,
+    this.auroraHeight = 0.5,
+    this.auroraFringe = 0.5,
+    this.auroraShift = 0.0,
+    this.auroraPace = 1.0,
+    this.auroraAt,
+    this.birds = 0,
+    this.birdSize = 1.0,
+    this.birdActivity = 0.4,
+    this.birdChaos = 0.5,
+    this.birdSeed = 1,
+    this.birdAt,
+    this.birdRange = 1.0,
   });
 
   /// The colour the physics gives.
@@ -113,6 +132,33 @@ class SkyLook {
   final double twinkle; // how much they shimmer: 0 = still, 1 = as on an ordinary clear night
   final double starSize; // radius (sigma) of a faint star, in device pixels; bright ones grow to twice that
 
+  // The polar lights. Nothing is drawn or worked out for them while [aurora] is 0.
+  final double aurora; // how intense they are: 0 = none, 0.5 = a clear display, 1 = a bright one
+  final double auroraActivity; // their shape: 0 = one quiet, even arc; 1 = rayed, folded bands, taller and quicker
+  final double auroraHeight; // where they stand: 0 = low over the horizon towards the pole, 1 = up to the zenith
+  final double auroraFringe; // the red above the green, and the pink under it when they are active: 0 = green only
+  final double auroraShift; // which stretch of the arcs is in view: slides them along, in km
+  final double auroraPace; // how fast they move: 1 = as in nature, which is slow; 30 = as in a time-lapse; 0 = they stand still
+
+  /// Or a place on the frame for them: dx across and dy down, as shares of the frame from its left edge and from its
+  /// top (Offset(0.5, 0.4) is the middle, a little above half way up). The display is turned to stand where that
+  /// point looks, whichever way the pole is, and its main arc is moved until the curtain's lower edge passes through
+  /// the point; [auroraHeight] is then not read. null = towards the pole.
+  final Offset? auroraAt;
+
+  // The birds. Nothing is drawn or worked out for them while [birds] is 0.
+  final int birds; // how many, up to 2,000. A few dozen read as birds, hundreds as one body
+  final double birdSize; // how near they are: 1 = far away and small, more = nearer, as far as the frame has room (0.25 to 4)
+  final double birdActivity; // how lively: 0 = a slow, calm body that mostly glides, 1 = a quick one that keeps beating its wings
+  final double birdChaos; // how loose: 0 = one body that only bends and rolls; more = it draws out, thins, breaks in two and closes up
+  final int birdSeed; // which flock: another whole number gives other birds on another path
+
+  /// Where the flock keeps to: dx across and dy down, as shares of the frame from its left edge and from its top.
+  /// null = it has the whole sky. Every place is a flight of its own: set it, do not animate it.
+  final Offset? birdAt;
+  final double birdRange; // how far it roams from there: 1 = as far as the frame lets it around that place, 0 = as near as a flock can keep
+
+  /// Pass [noAuroraAt] or [noBirdAt] to take a place away again (null alone keeps the one there is).
   SkyLook copyWith({
     double? exposure,
     double? dayKey,
@@ -132,6 +178,22 @@ class SkyLook {
     double? stars,
     double? twinkle,
     double? starSize,
+    double? aurora,
+    double? auroraActivity,
+    double? auroraHeight,
+    double? auroraFringe,
+    double? auroraShift,
+    double? auroraPace,
+    Offset? auroraAt,
+    bool noAuroraAt = false,
+    int? birds,
+    double? birdSize,
+    double? birdActivity,
+    double? birdChaos,
+    int? birdSeed,
+    Offset? birdAt,
+    bool noBirdAt = false,
+    double? birdRange,
   }) {
     return SkyLook(
       exposure: exposure ?? this.exposure,
@@ -152,6 +214,20 @@ class SkyLook {
       stars: stars ?? this.stars,
       twinkle: twinkle ?? this.twinkle,
       starSize: starSize ?? this.starSize,
+      aurora: aurora ?? this.aurora,
+      auroraActivity: auroraActivity ?? this.auroraActivity,
+      auroraHeight: auroraHeight ?? this.auroraHeight,
+      auroraFringe: auroraFringe ?? this.auroraFringe,
+      auroraShift: auroraShift ?? this.auroraShift,
+      auroraPace: auroraPace ?? this.auroraPace,
+      auroraAt: noAuroraAt ? null : (auroraAt ?? this.auroraAt),
+      birds: birds ?? this.birds,
+      birdSize: birdSize ?? this.birdSize,
+      birdActivity: birdActivity ?? this.birdActivity,
+      birdChaos: birdChaos ?? this.birdChaos,
+      birdSeed: birdSeed ?? this.birdSeed,
+      birdAt: noBirdAt ? null : (birdAt ?? this.birdAt),
+      birdRange: birdRange ?? this.birdRange,
     );
   }
 
@@ -175,11 +251,44 @@ class SkyLook {
         other.dither == dither &&
         other.stars == stars &&
         other.twinkle == twinkle &&
-        other.starSize == starSize;
+        other.starSize == starSize &&
+        other.aurora == aurora &&
+        other.auroraActivity == auroraActivity &&
+        other.auroraHeight == auroraHeight &&
+        other.auroraFringe == auroraFringe &&
+        other.auroraShift == auroraShift &&
+        other.auroraPace == auroraPace &&
+        other.auroraAt == auroraAt &&
+        other.birds == birds &&
+        other.birdSize == birdSize &&
+        other.birdActivity == birdActivity &&
+        other.birdChaos == birdChaos &&
+        other.birdSeed == birdSeed &&
+        other.birdAt == birdAt &&
+        other.birdRange == birdRange;
   }
 
   @override
-  int get hashCode => Object.hash(exposure, dayKey, duskKey, nightKey, dayContrast, duskContrast, nightOnset, glow, saturation, teal, mesopic, grain, dither, stars, twinkle, starSize);
+  int get hashCode => Object.hash(
+        exposure,
+        dayKey,
+        duskKey,
+        nightKey,
+        dayContrast,
+        duskContrast,
+        nightOnset,
+        glow,
+        saturation,
+        teal,
+        mesopic,
+        grain,
+        dither,
+        stars,
+        twinkle,
+        starSize,
+        Object.hash(aurora, auroraActivity, auroraHeight, auroraFringe, auroraShift, auroraPace, auroraAt),
+        Object.hash(birds, birdSize, birdActivity, birdChaos, birdSeed, birdAt, birdRange),
+      );
 }
 
 enum SkyViewMode {
@@ -309,9 +418,9 @@ class SkyScene {
   final SkyLook look;
   final SkyView view;
 
-  // for the stars only
-  final double time; // seconds: what their shimmer runs on. Leave at 0 for a still.
-  final double timeLoop; // seconds after which [time] starts again: the shimmer then repeats without a seam (0 = it need not)
+  // for the stars, the polar lights and the birds only
+  final double time; // seconds: what the stars shimmer on, the lights move on and the flock flies on. Leave at 0 for a still.
+  final double timeLoop; // seconds after which [time] starts again: all three then repeat without a seam (0 = they need not)
   final double trail; // hours of sky that pass during one frame: a fast run draws each star as a streak that long
 }
 
@@ -829,6 +938,536 @@ class _StarFrame {
   }
 }
 
+// ---------- the polar lights ----------
+// A layer of light over the sky and its stars: see The polar lights in the README of the folder above. What is
+// modelled is where the light is: thin curtains that hang along arcs towards the pole. The shader
+// (shaders/aurora.frag) follows each pixel's line of sight through them; this file works out what it needs.
+
+const double _aurKr = 100.0; // look.aurora = 1: the green line in the brightest curtain, seen side on, in kilorayleigh
+const double _krCd = 1.93e-4; // cd/m2 of one kilorayleigh at 557.7 nm
+const double _aurFastest = 0.45; // turns a second: the quickest any wave of the lights is driven at a faster pace ...
+const double _aurBreath = 0.12; // ... and the quickest their brightness swells
+const double _aurPeak = 4.0; // the brightest point of a display, against the main curtain seen side on
+const double _aurCut = 0.5 / 255; // what that point would add to the picture at most: below this the layer is left out ...
+const double _aurLive = 2 / 255; // ... and below this it is a still picture, because no movement could be seen
+const int _aurSheets = 4; // curtains: the main arc, one beyond it, one on this side of it, and the diffuse glow
+const int _aurSlots = 11; // numbers a curtain is described by, in fours
+const int _aurRows = 16; // heights at which the sky under the lights is sampled
+const List<double> _aurFar = <double>[900.0, 99.0]; // km: how far off the main arc passes at look.auroraHeight 0 and at 1
+const double _aurMost = 1.8; // the light never passes this (in display units before the tone curve): bright, not white
+const double _aurDim = 0.6; // how much colour dim light loses at look.mesopic = 1
+const double _earth = 6371.0; // km
+const int _aurSeed = 20261220;
+const List<double> _aurGreen = <double>[0.14, 1.0, 0.36]; // linear sRGB, before the grade
+const List<double> _aurRed = <double>[1.0, 0.06, 0.22];
+const List<double> _aurPink = <double>[1.0, 0.3, 0.62];
+const List<double> _aurMeander = <double>[780.0, 210.0, 64.0]; // km: the wavelengths of a curtain's folds
+const List<double> _aurPatch = <double>[1500.0, 520.0]; // km: ... of the stretches along it that are brighter or dimmer
+const List<double> _aurRays = <double>[62.0, 27.0, 12.0, 5.5]; // km: ... of its rays
+const List<double> _aurRayWeight = <double>[0.6, 0.5, 0.35, 0.22];
+const List<double> _aurBunch = <double>[330.0, 104.0]; // km: ... of the bunching of the rays
+
+List<Float64List>? _auroraFieldMade;
+
+// What does not change: each curtain's own phases, directions and small departures from the wavelengths above.
+List<Float64List> _auroraField() {
+  final List<Float64List>? made = _auroraFieldMade;
+  if (made != null) return made;
+  int seed = _aurSeed;
+  // xorshift on 32 bits: the same numbers as the JavaScript, on every platform
+  double rnd() {
+    seed ^= (seed << 13) & 0xFFFFFFFF;
+    seed ^= seed >> 17;
+    seed ^= (seed << 5) & 0xFFFFFFFF;
+    return seed / 4294967296.0;
+  }
+
+  final List<Float64List> out = <Float64List>[];
+  for (int j = 0; j < _aurSheets; j++) {
+    final Float64List r = Float64List(40);
+    for (int i = 0; i < 40; i++) {
+      r[i] = rnd();
+    }
+    out.add(r);
+  }
+  _auroraFieldMade = out;
+  return out;
+}
+
+// How far a wave has come, in turns, at `hz` turns a second. In a loop a wave that would make at least half a turn
+// makes a whole number of them; a slower one goes a little way and comes back. Either way the loop closes, and time
+// 0 is the same picture with and without a loop.
+double _auroraTurn(double hz, double time, double loop, bool atLeastOne, double at) {
+  if (!(loop > 0)) return hz * time;
+  int n = (hz * loop + 0.5).floor();
+  const double turn = 2 * math.pi;
+  if (n < 1 && atLeastOne) n = 1;
+  if (n >= 1) return n * time / loop;
+  return hz * loop / turn * (math.sin(turn * (time / loop + at)) - math.sin(turn * at));
+}
+
+// Where a point of the frame looks: o = east, north, up (a direction of length 1). The frame's own camera, the one
+// the shader puts every pixel through.
+void _auroraSight(bool dome, List<double> frame, List<double> frame2, List<double> camR, List<double> camU, List<double> camF, double x, double y, List<double> o) {
+  if (!dome) {
+    final double p = (x - frame[0]) / frame[2], q = (frame[1] - y) / frame[2], k = 2 / (1 + p * p + q * q), a = k * p, b = k * q, c = k - 1;
+    o[0] = a * camR[0] + b * camU[0] + c * camF[0];
+    o[1] = a * camR[1] + b * camU[1] + c * camF[1];
+    o[2] = a * camR[2] + b * camU[2] + c * camF[2];
+  } else {
+    final double px = (x - frame[0]) / frame[2], py = (y - frame[1]) / frame[2], rho = math.max(math.sqrt(px * px + py * py), 1e-6);
+    final double el = 1.5707963 * math.pow(math.max(1 - rho / frame[3], 0.0), frame2[1]).toDouble(), ce = math.cos(el), ux = px / rho, uy = -py / rho;
+    o[0] = ce * (camR[0] * ux + camR[1] * uy);
+    o[1] = ce * (camR[0] * uy - camR[1] * ux);
+    o[2] = math.sin(el);
+  }
+}
+
+/// The polar lights of one frame, as shaders/aurora.frag takes them: see [SkyModel.aurora].
+@immutable
+class SkyAurora {
+  const SkyAurora._({
+    required this.width,
+    required this.height,
+    required this.frame,
+    required this.frame2,
+    required this.camR,
+    required this.camU,
+    required this.camF,
+    required this.pole,
+    required this.air,
+    required this.tint,
+    required this.colG,
+    required this.colR,
+    required this.colP,
+    required this.dimc,
+    required this.under,
+    required this.sheets,
+    required this.seen,
+    required this.live,
+  });
+
+  /// The frame in device pixels: the size it was asked for times the pixel ratio. The shader works in these.
+  final double width;
+  final double height;
+  final List<double> frame; // window: the centre of the stars' camera x, y, twice its scale, the horizon line; dome: centre, radius, where the rim starts
+  final List<double> frame2; // elevation at the top of the frame (deg), curve, one 8-bit step of noise, seed
+  final List<double> camR; // window: the camera's right, up and forward, each in (east, north, up); dome: where north is
+  final List<double> camU;
+  final List<double> camF;
+  final List<double> pole; // the direction they stand in (east, north), how far the field leans, 0 window or 1 dome
+  final List<double> air; // what the air takes per air mass (r, g, b), film grain
+  final List<double> tint; // light, red and pink against the green, how much colour dim light loses
+  final List<double> colG; // the green, the red and the pink, and the colour of dim light (linear, graded)
+  final List<double> colR;
+  final List<double> colP;
+  final List<double> dimc;
+  final Float32List under; // the sky under the lights, from the horizon up
+  final Float32List sheets; // the curtains, 11 fours each
+
+  /// The most they could add to the picture, of full scale.
+  final double seen;
+
+  /// Whether their movement could be seen: a frame that is not live looks the same a moment later.
+  final bool live;
+
+  /// Number of floats the shader takes: 13 vec4, then 16 and 44 more.
+  static const int floatCount = 13 * 4 + _aurRows * 4 + _aurSheets * _aurSlots * 4;
+
+  /// All uniforms as one flat list, in the order shaders/aurora.frag declares them.
+  /// FragmentShader.setFloat(i, packed[i]) for every i.
+  Float32List pack() {
+    final Float32List out = Float32List(floatCount);
+    int o = 0;
+    void put(List<double> v) {
+      for (int i = 0; i < 4; i++) {
+        out[o++] = i < v.length ? v[i] : 0.0;
+      }
+    }
+
+    put(<double>[width, height, 0.0, 0.0]);
+    put(frame);
+    put(frame2);
+    put(camR);
+    put(camU);
+    put(camF);
+    put(pole);
+    put(air);
+    put(tint);
+    put(colG);
+    put(colR);
+    put(colP);
+    put(dimc);
+    out.setRange(o, o + under.length, under);
+    o += under.length;
+    out.setRange(o, o + sheets.length, sheets);
+    return out;
+  }
+}
+
+// ---------- the birds ----------
+// A flock over the sky: see The birds in the README of the folder above. The flight is sky_flock.dart; this file
+// asks for the flock a frame needs and turns it into what is drawn.
+
+/// Numbers a bird in [SkyBirds.data].
+const int kSkyBirdNumbers = 24;
+
+/// The body's stroke narrows to this share of its half-width at the tail.
+const double kSkyBirdTail = 0.35;
+const double _birdTone = 0.05; // a bird's own light against the sky's behind it: a dark shape, not a black one
+const double _birdGrey = 0.35; // how much of the sky's colour that dark shape loses
+const List<double> _birdHaze = <double>[0.03, 0.16]; // how much of the sky's light the air puts in front of the nearest and of the farthest bird
+const double _birdAlpha = 0.95;
+const List<double> _birdDark = <double>[-1.6, 0.2]; // log10 of the sky's light behind a bird, cd/m2: below the first it cannot be seen, above the second it is whole
+const double _birdCut = 0.004; // a bird fainter than this (one 8-bit step) is left out
+const double _birdFine = 0.28; // no stroke is thinner than this, in device pixels (half-width): a thinner one would flicker
+const int _birdHeld = 4000; // the flocks flown lately are kept: up to this many birds in all
+
+// Where the frame puts its birds. The camera stands where the viewer is: in a window it looks level, straight into
+// the frame, and sees the horizon at the frame's horizon line; in the disc it looks straight up.
+// unit: pixels per unit. a, b: the width and the height of the sky part of the frame (the disc: its width), in units.
+class _FlockFrame {
+  _FlockFrame(SkyView v, double w, double h) : dome = v.mode == SkyViewMode.dome {
+    if (dome) {
+      final double r = v.radius * math.min(w, h);
+      unit = 2 * r;
+      cx = v.cx * w;
+      cy = v.cy * h;
+      a = 1 - v.rim;
+      b = 1 - v.rim;
+      edge = r * (1 - v.rim);
+    } else {
+      unit = math.min(w, h);
+      cx = w / 2;
+      cy = v.horizon * h;
+      a = w / unit;
+      b = v.horizon * h / unit;
+      edge = v.horizon * h;
+    }
+  }
+
+  final bool dome;
+  double unit = 1.0, cx = 0.0, cy = 0.0, a = 1.0, b = 1.0, edge = 0.0;
+}
+
+/// What a frame asks of its flock: the shape of its room, the settings and the length of the round. Two frames whose
+/// asks have the same [key] show the same birds. From [SkyModel.flockAsk].
+@immutable
+class SkyFlockAsk {
+  const SkyFlockAsk._(this.dome, this.a, this.b, this.n, this.near, this.act, this.seed, this.round, this.chaos, this.at, this.key);
+
+  final bool dome;
+  final double a; // the room: the width of the sky part of the frame, in the flock's units ...
+  final double b; // ... and its height
+  final int n;
+  final double near;
+  final double act;
+  final int seed;
+  final double round; // seconds of flight before it repeats
+  final double chaos;
+  final List<double?>? at; // its place: across and up from the middle of its room, and how far it roams
+  final String key;
+
+  /// Makes the flock and flies it up to the start of its round. This is the costly part: tenths of a second on a
+  /// laptop for hundreds of birds, more on a phone. It is plain Dart with no ties to the UI, so it can run in
+  /// another isolate: `final SkyFlock flock = await Isolate.run(ask.make);`, then [SkyModel.keepFlock].
+  SkyFlock make() {
+    final SkyFlock flock = SkyFlock.make(dome: dome, a: a, b: b, n: n, near: near, act: act, seed: seed, round: round, chaos: chaos, at: at);
+    flock.at(0.0, flock.now);
+    return flock;
+  }
+}
+
+class _HeldFlock {
+  _HeldFlock(this.key, this.flock);
+
+  final String key;
+  final SkyFlock flock;
+}
+
+final List<_HeldFlock> _flocks = <_HeldFlock>[]; // the flocks flown lately, the last used first
+
+/// A clock for a widget that keeps its flock flying. A widget's own clock runs on for as long as it is shown, and a
+/// flock that is new to it (another number of birds, another shape of frame) would have to be flown from the start
+/// of its round up to that moment before its first picture. So each new flock starts at the start of its round, and
+/// a flight does not run on while none of it is drawn.
+class SkyFlockClock {
+  String? _name;
+  double _from = 0.0;
+  double _last = 0.0;
+
+  /// The time to give the flight, where [seconds] is the widget's own clock. With no flock asked for it gives the
+  /// seconds back as they are.
+  double at(SkyFlockAsk? ask, double seconds) {
+    if (ask == null) {
+      _name = null;
+      return seconds;
+    }
+    if (ask.key != _name) {
+      _name = ask.key;
+      _from = seconds;
+    } else if (seconds - _last > 1) {
+      _from += seconds - _last - 1; // nothing drawn for a while: the flight goes on from where it was
+    }
+    _last = seconds;
+    return seconds - _from;
+  }
+}
+
+/// The birds of one frame, ready to draw: see [SkyModel.birds].
+class SkyBirds {
+  const SkyBirds._(this.count, this.data, this.dome, this.cx, this.cy, this.edge, this.width, this.height);
+
+  final int count;
+
+  /// [kSkyBirdNumbers] numbers a bird: seven points (x, y: left wing tip, left wrist, shoulders, right wrist, right
+  /// wing tip, tail, head), six half-widths (the five wing points, the body), then r, g, b (display sRGB 0..1) and
+  /// alpha. All lengths are in device pixels: the frame's size times the pixel ratio it was made for.
+  final Float32List data;
+
+  /// Nothing is drawn beyond the horizon: in a window below the line y = [edge], in the disc outside the circle of
+  /// radius [edge] about ([cx], [cy]). Device pixels.
+  final bool dome;
+  final double cx;
+  final double cy;
+  final double edge;
+
+  /// The frame in device pixels.
+  final double width;
+  final double height;
+}
+
+// How bird i holds its wings at time t: the angle of the inner part of a wing and of the outer, beating or held in a glide.
+void _birdWings(SkyFlock s, int i, double t, List<double> out) {
+  final double beat = s.beatRate[i] * t + s.beatAt[i];
+  final double go = _smoothstep(-0.25, 0.25, math.sin(s.restRate[i * 2] * t + s.restAt[i * 2]) + 0.7 * math.sin(s.restRate[i * 2 + 1] * t + s.restAt[i * 2 + 1]) + s.beats);
+  out[0] = _mix(0.16, 0.1 + 0.55 * math.sin(beat), go);
+  out[1] = _mix(-0.1, 0.02 + 0.55 * math.sin(beat) + 0.5 * math.sin(beat - 1), go);
+}
+
+// A stroke's half-width in pixels: half of what shows of the wing there, never less than the wing is thick.
+double _birdWide(double half, double thin, double k) => math.max(_birdFine, math.sqrt(half * half + thin * thin) * k);
+
+// ---------- the birds as triangles ----------
+// How a canvas draws them. The web works out, for every pixel, how much of it a bird's five strokes cover; a canvas
+// draws triangles whose corners carry a colour, a whole flock in one call. tools/flutter-birds.cjs in the folder
+// above explains the mesh, is this arithmetic line for line in JavaScript, and measures its picture against the
+// web's.
+
+/// Corners of one bird in the mesh [skyBirdMesh] makes: 13 sections of four for the wings and 6 for the body.
+const int kSkyBirdCorners = 76;
+
+/// Indices of one bird in that mesh: three a triangle, 102 triangles.
+const int kSkyBirdIndices = 306;
+const int _birdWingCorners = 52;
+const int _birdWingIndices = 216;
+const double _birdRound = math.pi / 4; // half way round an end the corners stand a little outside the circle: that makes up for the pieces cut off before and after them
+const double _birdMitre = 0.7; // a joint sharper than this (the cosine of half its turn) is not drawn out to a point
+
+int _birdByte(double v) => !(v > 0) ? 0 : (v >= 1 ? 255 : (v * 255 + 0.5).floor()); // what is not a number counts as 0, as in the JavaScript
+
+// Four corners across a stroke: the inner pair `inner` to either side of (cx, cy) along (nx, ny), with the stroke's
+// colour; the outer pair `outer` to either side of (ox, oy), with none of it.
+void _birdSection(Float32List pos, Int32List col, int v, double cx, double cy, double ox, double oy, double nx, double ny, double inner, double outer, int rgb, int alpha) {
+  final int p = v * 2;
+  pos[p] = ox - nx * outer;
+  pos[p + 1] = oy - ny * outer;
+  pos[p + 2] = cx - nx * inner;
+  pos[p + 3] = cy - ny * inner;
+  pos[p + 4] = cx + nx * inner;
+  pos[p + 5] = cy + ny * inner;
+  pos[p + 6] = ox + nx * outer;
+  pos[p + 7] = oy + ny * outer;
+  col[v] = rgb;
+  col[v + 1] = (alpha << 24) | rgb;
+  col[v + 2] = (alpha << 24) | rgb;
+  col[v + 3] = rgb;
+}
+
+// What the mesh is worked out in: kept from bird to bird.
+final Float64List _meshDirX = Float64List(8), _meshDirY = Float64List(8);
+final Float64List _meshX = Float64List(9), _meshY = Float64List(9), _meshR = Float64List(9);
+final Float64List _meshIn = Float64List(9), _meshOut = Float64List(9), _meshAl = Float64List(9);
+
+// One stroke through m points. At each point: how far to either side it is whole (inner), how far out it has faded
+// to nothing (outer), and how strong it is where it is whole (al, 0..1).
+// Writes (m + 4) * 4 corners from corner v, and (m + 3) * 18 indices from ix.
+void _birdRibbon(Float64List xs, Float64List ys, Float64List inner, Float64List outer, Float64List al, int m, int rgb, Float32List pos, Int32List col, Uint16List idx, int v, int ix) {
+  // which way each piece runs; a piece of no length runs as the one before it
+  double dx0 = 1.0, dy0 = 0.0;
+  for (int k = 0; k < m - 1; k++) {
+    final double dx = xs[k + 1] - xs[k], dy = ys[k + 1] - ys[k], len = math.sqrt(dx * dx + dy * dy);
+    if (len > 1e-6) {
+      dx0 = dx / len;
+      dy0 = dy / len;
+    }
+    _meshDirX[k] = dx0;
+    _meshDirY[k] = dy0;
+  }
+  // the first end, rounded: its tip, then half way round
+  double ri = inner[0], ro = outer[0], tx = -_meshDirX[0], ty = -_meshDirY[0], nx = -_meshDirY[0], ny = _meshDirX[0];
+  int peak = _birdByte(al[0]);
+  _birdSection(pos, col, v, xs[0] + tx * ri, ys[0] + ty * ri, xs[0] + tx * ro, ys[0] + ty * ro, nx, ny, 0.0, 0.0, rgb, peak);
+  _birdSection(pos, col, v + 4, xs[0] + tx * ri * _birdRound, ys[0] + ty * ri * _birdRound, xs[0] + tx * ro * _birdRound, ys[0] + ty * ro * _birdRound, nx, ny, ri * _birdRound, ro * _birdRound, rgb, peak);
+  for (int k = 0; k < m; k++) {
+    // across the stroke here: square to it at an end, along the mitre of the two pieces at a joint
+    final int before = k > 0 ? k - 1 : 0, after = k < m - 1 ? k : m - 2;
+    double mx = -_meshDirY[before] - _meshDirY[after], my = _meshDirX[before] + _meshDirX[after], reach = 1.0;
+    final double ml = math.sqrt(mx * mx + my * my);
+    if (ml > 1e-6) {
+      mx /= ml;
+      my /= ml;
+      reach = 1 / math.max(my * _meshDirX[after] - mx * _meshDirY[after], _birdMitre);
+    } else {
+      mx = -_meshDirY[after]; // folded back on itself
+      my = _meshDirX[after];
+    }
+    _birdSection(pos, col, v + (k + 2) * 4, xs[k], ys[k], xs[k], ys[k], mx * reach, my * reach, inner[k], outer[k], rgb, _birdByte(al[k]));
+  }
+  // the last end
+  ri = inner[m - 1];
+  ro = outer[m - 1];
+  tx = _meshDirX[m - 2];
+  ty = _meshDirY[m - 2];
+  nx = -_meshDirY[m - 2];
+  ny = _meshDirX[m - 2];
+  peak = _birdByte(al[m - 1]);
+  _birdSection(pos, col, v + (m + 2) * 4, xs[m - 1] + tx * ri * _birdRound, ys[m - 1] + ty * ri * _birdRound, xs[m - 1] + tx * ro * _birdRound, ys[m - 1] + ty * ro * _birdRound, nx, ny, ri * _birdRound, ro * _birdRound, rgb, peak);
+  _birdSection(pos, col, v + (m + 3) * 4, xs[m - 1] + tx * ri, ys[m - 1] + ty * ri, xs[m - 1] + tx * ro, ys[m - 1] + ty * ro, nx, ny, 0.0, 0.0, rgb, peak);
+  // two triangles for each of the three bands between one section and the next
+  int w = ix;
+  for (int s = 0; s < m + 3; s++) {
+    final int a = v + s * 4, b = a + 4;
+    for (int j = 0; j < 3; j++) {
+      idx[w++] = a + j;
+      idx[w++] = a + j + 1;
+      idx[w++] = b + j;
+      idx[w++] = a + j + 1;
+      idx[w++] = b + j + 1;
+      idx[w++] = b + j;
+    }
+  }
+}
+
+// How much of the pixel at (x, y) the body's stroke covers: from the tail (tx, ty), half-width rt, to the head
+// (hx, hy), half-width rh. The web's arithmetic for a stroke.
+double _birdStrokeCover(double x, double y, double tx, double ty, double hx, double hy, double rt, double rh) {
+  final double bx = hx - tx, by = hy - ty, px = x - tx, py = y - ty;
+  double h = (px * bx + py * by) / math.max(bx * bx + by * by, 1e-6);
+  h = h < 0 ? 0.0 : (h > 1 ? 1.0 : h);
+  final double ex = px - bx * h, ey = py - by * h, dist = math.sqrt(ex * ex + ey * ey), r = rt + (rh - rt) * h;
+  final double c = math.min(r, dist + 0.5) - math.max(-r, dist - 0.5);
+  return c < 0 ? 0.0 : (c > 1 ? 1.0 : c);
+}
+
+/// [count] birds of [birds] ([kSkyBirdNumbers] numbers each, as [SkyBirds.data] holds them), from bird [from], as
+/// triangles for Canvas.drawVertices.
+///
+/// [positions] takes x, y for each corner ([kSkyBirdCorners] a bird); [colors] its colour (alpha, red, green, blue,
+/// a byte each, not premultiplied); [indices] three corners a triangle ([kSkyBirdIndices] a bird), counted from the
+/// first corner of this call, so one call holds no more than 862 birds.
+///
+/// A stroke is a ribbon with four corners across it: the two inner ones are as strong as the stroke and the two
+/// outer ones have none of it, and they stand where the web's arithmetic has the stroke whole and where it has it
+/// gone. So an edge fades over a pixel, and a stroke thinner than a pixel is faint. The wings are one ribbon, the
+/// body another; where the body covers part of a pixel already, the wings add only what brings the two to the
+/// larger of them, which is what the web takes.
+void skyBirdMesh(Float32List birds, int from, int count, Float32List positions, Int32List colors, Uint16List indices) {
+  final Float32List d = birds;
+  final Float64List xs = _meshX, ys = _meshY, rs = _meshR, inner = _meshIn, outer = _meshOut, al = _meshAl;
+  for (int i = 0; i < count; i++) {
+    final int o = (from + i) * kSkyBirdNumbers, v = i * kSkyBirdCorners, ix = i * kSkyBirdIndices;
+    final double alpha = d[o + 23];
+    final int rgb = (_birdByte(d[o + 20]) << 16) | (_birdByte(d[o + 21]) << 8) | _birdByte(d[o + 22]);
+    final double tx = d[o + 10], ty = d[o + 11], hx = d[o + 12], hy = d[o + 13], rh = d[o + 19], rt = rh * kSkyBirdTail;
+    // the body's line, and how wide the body is where the wings leave it
+    double bx = hx - tx, by = hy - ty;
+    final double bl = math.sqrt(bx * bx + by * by);
+    if (bl > 1e-6) {
+      bx /= bl;
+      by /= bl;
+    } else {
+      bx = 1.0;
+      by = 0.0;
+    }
+    final double sx = d[o + 4], sy = d[o + 5];
+    double hs = bl > 1e-6 ? ((sx - tx) * bx + (sy - ty) * by) / bl : 0.0;
+    hs = hs < 0 ? 0.0 : (hs > 1 ? 1.0 : hs);
+    final double rb = rt + (rh - rt) * hs, cb = rb < 0.5 ? 2 * rb : 1.0;
+    // Nine places along the wings: tip, wrist, where the body's cover starts, where it has grown to the wing's own
+    // (or to all it has), the shoulders, and the same four on the other side.
+    for (int side = 0; side < 2; side++) {
+      final int tip = side == 0 ? 0 : 4, wrist = side == 0 ? 1 : 3, a = side == 0 ? 0 : 8, b = side == 0 ? 1 : 7, c1 = side == 0 ? 2 : 6, c2 = side == 0 ? 3 : 5;
+      final double wx = d[o + wrist * 2], wy = d[o + wrist * 2 + 1], rw = d[o + 14 + wrist], r2 = d[o + 16];
+      xs[a] = d[o + tip * 2];
+      ys[a] = d[o + tip * 2 + 1];
+      rs[a] = d[o + 14 + tip];
+      xs[b] = wx;
+      ys[b] = wy;
+      rs[b] = rw;
+      double ex = wx - sx, ey = wy - sy;
+      final double len = math.sqrt(ex * ex + ey * ey);
+      if (len > 1e-6) {
+        ex /= len;
+        ey /= len;
+      }
+      final double across = (ex * by - ey * bx).abs(); // how fast the wing leaves the body's line
+      final double cw = r2 < 0.5 ? 2 * r2 : 1.0, d1 = rb + 0.5, d2 = d1 - math.min(cw, cb);
+      final double s1 = across * len > d1 ? d1 / across : len, s2 = across * len > d2 ? d2 / across : len;
+      xs[c1] = sx + ex * s1;
+      ys[c1] = sy + ey * s1;
+      rs[c1] = r2 + (rw - r2) * (len > 1e-6 ? s1 / len : 0.0);
+      xs[c2] = sx + ex * s2;
+      ys[c2] = sy + ey * s2;
+      rs[c2] = r2 + (rw - r2) * (len > 1e-6 ? s2 / len : 0.0);
+    }
+    xs[4] = sx;
+    ys[4] = sy;
+    rs[4] = d[o + 16];
+    for (int k = 0; k < 9; k++) {
+      final double r = rs[k];
+      inner[k] = (r - 0.5).abs();
+      outer[k] = r + 0.5;
+      al[k] = alpha * (r < 0.5 ? 2 * r : 1.0);
+    }
+    _birdRibbon(xs, ys, inner, outer, al, 9, rgb, positions, colors, indices, v, ix);
+    // Where the body covers part of a pixel already, a wing adds only what brings the two to the larger of them.
+    // So each corner where the wing is whole is as strong as that takes, by what the body covers there; and the
+    // corner beyond it, where the wing has faded out, moves in to where the wing by itself is as faint as the body.
+    for (int c = 0; c < 13; c++) {
+      final int q = v + c * 4;
+      final double own = al[c < 2 ? 0 : (c > 10 ? 8 : c - 2)];
+      if (own <= 0) continue;
+      for (int side = 0; side < 2; side++) {
+        final int vi = side == 0 ? q + 1 : q + 2, vo = side == 0 ? q : q + 3;
+        final double ix0 = positions[vi * 2], iy0 = positions[vi * 2 + 1], ox0 = positions[vo * 2], oy0 = positions[vo * 2 + 1];
+        final double b0 = alpha * _birdStrokeCover(ix0, iy0, tx, ty, hx, hy, rt, rh), b1 = alpha * _birdStrokeCover(ox0, oy0, tx, ty, hx, hy, rt, rh);
+        if (b0 <= 0 && b1 <= 0) continue;
+        if (b0 >= own) {
+          colors[vi] = rgb;
+          continue;
+        }
+        colors[vi] = (_birdByte((own - b0) / (1 - b0)) << 24) | rgb;
+        if (b1 > 0) {
+          final double t0 = (own - b0) / (own + b1 - b0);
+          positions[vo * 2] = ix0 + (ox0 - ix0) * t0;
+          positions[vo * 2 + 1] = iy0 + (oy0 - iy0) * t0;
+        }
+      }
+    }
+    // the body: tail to head, narrower at the tail
+    for (int k = 0; k < 2; k++) {
+      final double r = k == 0 ? rt : rh;
+      xs[k] = k == 0 ? tx : hx;
+      ys[k] = k == 0 ? ty : hy;
+      inner[k] = (r - 0.5).abs();
+      outer[k] = r + 0.5;
+      al[k] = alpha * (r < 0.5 ? 2 * r : 1.0);
+    }
+    _birdRibbon(xs, ys, inner, outer, al, 2, rgb, positions, colors, indices, v + _birdWingCorners, ix + _birdWingIndices);
+  }
+}
+
 /// The baked table plus the arithmetic on top of it. Load it once and keep it.
 class SkyModel {
   SkyModel._(this._sunEl, this._lref, this._smooth, this._mie, this._sunColor);
@@ -1249,6 +1888,448 @@ class SkyModel {
     final SkyMoment moment = prepare(sun.elevation, scene.look);
     final SkyUniforms u = uniforms(moment, scene.view, width, height, sunAzimuth: sun.azimuth);
     return stars(u, moment, scene.view, sun, time: scene.time, timeLoop: scene.timeLoop, trail: scene.trail, pixelRatio: pixelRatio);
+  }
+
+  // ---------- the polar lights ----------
+
+  List<double>? _aurAir;
+
+  // How much the air takes per air mass beyond the one overhead, by colour: from the table, as for the stars.
+  List<double> _auroraAir() {
+    final List<double>? made = _aurAir;
+    if (made != null) return made;
+    final Float32List x = _extinction();
+    const int i = 5;
+    final double m = _airmass(_elevOf(i)) - 1;
+    final List<double> out = <double>[-math.log(x[i * 3]) / m, -math.log(x[i * 3 + 1]) / m, -math.log(x[i * 3 + 2]) / m];
+    _aurAir = out;
+    return out;
+  }
+
+  /// The polar lights for a frame: what shaders/aurora.frag needs to draw them over the sky and its stars, with an
+  /// ordinary Paint. null when nothing would show: with [SkyLook.aurora] at 0, by day, through most of twilight.
+  ///
+  /// [u], [moment] and [view] are the frame's own. [sun] must come from [sunPosition] or [sunAt]: the latitude in it
+  /// says which pole they stand towards.
+  /// [time]: seconds, what they move on (0 for a still). [timeLoop]: seconds after which [time] starts again, so
+  /// that the movement closes without a seam.
+  /// [pixelRatio]: device pixels per unit of [u]'s width and height. The lights are worked out and drawn in device
+  /// pixels (their finest detail is a matter of pixels): pass MediaQuery's devicePixelRatio when the frame is in
+  /// logical pixels, and draw them on a canvas scaled by one over it, as `SkyAuroraPainter` does.
+  SkyAurora? aurora(SkyUniforms u, SkyMoment moment, SkyView view, SunPosition sun, {double time = 0.0, double timeLoop = 0.0, double pixelRatio = 1.0}) {
+    final SkyLook look = moment.look;
+    final double? latitude = sun.latitude;
+    if (!(look.aurora > 0) || latitude == null) return null;
+    final double strength = _clamp(look.aurora, 0.0, 1.0), act = _clamp(look.auroraActivity, 0.0, 1.0);
+    final double hgt = _clamp(look.auroraHeight, 0.0, 1.0), fringe = _clamp(look.auroraFringe, 0.0, 1.0);
+    // brightness: so many cd/m2, exposed as the night sky is; in twilight the same light is worth less
+    final double night = moment.nightCd / SkyLook.measured.nightKey;
+    final double gain = strength * strength * _aurKr * _krCd / night * math.pow(night / moment.cdPerUnit, _starEase).toDouble();
+    if (gain < 1e-8) return null;
+    final double w = u.width * pixelRatio, h = u.height * pixelRatio;
+    final _StarFrame g = _StarFrame(view, w, h);
+    final List<Float64List> field = _auroraField();
+    const double tau = 2 * math.pi;
+    final bool dome = g.dome;
+    // Their pace on the clock. A quicker pace is a time-lapse: the slow, large shapes gain all of it; what is quick
+    // already gains little, because nothing is driven past about half a turn a second, where movement turns into
+    // flicker. At pace 1 every rate is its own.
+    final double pace = _clamp(look.auroraPace, 0.0, 200.0);
+    double rate(double hz, double most) => hz * pace / (1 + hz * math.max(0.0, pace - 1) / most);
+
+    // the frame: the stars' own camera (a window) or the disc's map
+    final List<double> frame, camR, camU, camF;
+    if (dome) {
+      frame = <double>[g.cx, g.cy, g.r, g.rh];
+      camR = <double>[g.cn, g.sn, 0.0, 0.0];
+      camU = <double>[0.0, 0.0, 0.0, 0.0];
+      camF = <double>[0.0, 0.0, 0.0, 0.0];
+    } else {
+      final double bearing = view.compass ?? (sun.azimuth + view.heading);
+      final double sb = math.sin(bearing * _deg), cb = math.cos(bearing * _deg), st = math.sin(g.top / 2 * _deg), ct = math.cos(g.top / 2 * _deg);
+      frame = <double>[g.cx, g.cy, 2 * g.s, g.hy];
+      camR = <double>[cb, -sb, 0.0, 0.0];
+      camU = <double>[-sb * st, -cb * st, ct, 0.0];
+      camF = <double>[sb * ct, cb * ct, st, 0.0];
+    }
+    final List<double> frame2 = <double>[dome ? 90.0 : g.top, g.curve, look.dither / 255, u.lookV[3]];
+    // towards the pole, and how far the Earth's field leans from the vertical there (a dipole's, by the latitude)
+    final double lean = math.min(0.5, 0.5 / math.tan(math.max(latitude.abs(), 25.0) * _deg));
+    final List<double> pole = <double>[0.0, latitude < 0 ? -1.0 : 1.0, lean, dome ? 1.0 : 0.0];
+    // how far off the main arc passes, km: from 900 (low over the horizon) to 99 (its border half way up, its rays at the zenith)
+    double y0 = _aurFar[0] * math.pow(_aurFar[1] / _aurFar[0], hgt).toDouble();
+    final Offset? place = look.auroraAt;
+    if (place != null && place.dx.isFinite && place.dy.isFinite) {
+      // Or they are given a place on the frame. Then the display is turned about the vertical until its middle,
+      // where an arc comes nearest and stands highest, is seen in the direction that point of the frame looks in;
+      // and the main arc is as far off as puts its lower edge at the height that point looks up at. The arc is kept
+      // within the distances above, so a point higher than about half way up the sky gives the nearest one, and a
+      // point at the horizon or under it the farthest.
+      final List<double> v = <double>[0.0, 0.0, 0.0];
+      _auroraSight(dome, frame, frame2, camR, camU, camF, _clamp(place.dx, 0.0, 1.0) * w, _clamp(place.dy, 0.0, 1.0) * h, v);
+      final double run = math.sqrt(v[0] * v[0] + v[1] * v[1]);
+      if (run > 1e-6) {
+        pole[0] = v[0] / run;
+        pole[1] = v[1] / run;
+      }
+      final double slope = 1 / (run / math.max(v[2], 0.02) + lean), low = _earth / (_earth + 105 - 5 * act);
+      y0 = _clamp(_earth * (math.acos(low / math.sqrt(1 + slope * slope)) - math.atan(slope)), _aurFar[1], _aurFar[0]);
+    }
+    final List<double> airK = _auroraAir();
+    final List<double> air = <double>[airK[0], airK[1], airK[2], look.grain];
+    // light; red and pink against the green; colour lost when dim
+    final List<double> tint = <double>[gain, fringe * (0.1 + 0.2 * act), fringe * 0.5 * _smoothstep(0.35, 1.0, act), _aurDim * _clamp(look.mesopic, 0.0, 1.0)];
+    // the colours, through the look's grade
+    List<double> graded(List<double> col) {
+      final List<double> o = <double>[0.0, 0.0, 0.0, 0.0];
+      for (int c = 0; c < 3; c++) {
+        o[c] = math.max(0.0, u.grade[c][0] * col[0] + u.grade[c][1] * col[1] + u.grade[c][2] * col[2]);
+      }
+      return o;
+    }
+
+    final List<double> colG = graded(_aurGreen), colR = graded(_aurRed), colP = graded(_aurPink), dimc = graded(moment.dimTint);
+    final double dy = _luma[0] * dimc[0] + _luma[1] * dimc[1] + _luma[2] * dimc[2];
+    for (int c = 0; c < 3; c++) {
+      dimc[c] /= dy;
+    }
+    // the sky under the lights, down the middle of the frame: what their light is added to
+    final Float32List under = Float32List(_aurRows * 4);
+    final List<double> px = <double>[0.0, 0.0, 0.0, 1.0];
+    for (int k = 0; k < _aurRows; k++) {
+      final double t = k / (_aurRows - 1);
+      if (dome) {
+        final double rho = g.r * g.rh * (1 - t);
+        shade(u, _clamp(g.cx - u.sun[3] * rho, 0.5, w - 0.5) / pixelRatio, _clamp(g.cy + u.sun[2] * rho, 0.5, h - 0.5) / pixelRatio, px);
+      } else {
+        shade(u, w / 2 / pixelRatio, _clamp(g.hy * (1 - t), 0.5, h - 0.5) / pixelRatio, px);
+      }
+      for (int c = 0; c < 3; c++) {
+        under[k * 4 + c] = _toLinear(px[c]);
+      }
+    }
+    // Could any of it be seen? What the brightest point would add over the sky as it is now: by day and through most
+    // of twilight that is nothing, and then there is no layer at all.
+    double seen = 0.0;
+    for (int k = 0; k < _aurRows; k++) {
+      for (int c = 0; c < 3; c++) {
+        final double u0 = under[k * 4 + c];
+        final double peak = 1 - math.exp(-math.min(_aurMost, gain * _aurPeak) * (colG[c] + tint[1] * colR[c] + tint[2] * colP[c]));
+        seen = math.max(seen, _toDisplay(u0 + (1 - u0) * peak) - _toDisplay(u0));
+      }
+    }
+    if (seen < _aurCut) return null;
+    // The curtains: how far off the arc passes (km), how thick the curtain is, how bright, the height of its
+    // brightest part, how fast it fades below and above that, how strong its rays are, how much red it has.
+    final double quick = 0.5 + act;
+    final List<List<double>> defs = <List<double>>[
+      <double>[y0, 2.0, 1.0, 105 - 5 * act, 2.6, 20 + 10 * act, 1.0, 1.0],
+      <double>[y0 * 1.5 + 70, 2.0, 0.35 * _smoothstep(0.55, 0.95, act), 106.0, 3.0, 18 + 8 * act, 0.8, 0.9], // beyond: lower in the sky
+      <double>[math.max(55.0, y0 * 0.62), 3.0, 0.55 * _smoothstep(0.25, 0.7, act), 108.0, 4.0, 26 + 12 * act, 1.25, 1.3], // on this side: higher
+      <double>[y0 * 0.82, 55.0, 0.16, 112.0, 9.0, 36.0, 0.0, 1.2],
+    ];
+    final double shift = look.auroraShift / tau;
+    // 0..2 pi, however long the clock has run
+    double phase(double turns, double perKm) {
+      final double p = turns + perKm * shift;
+      return tau * (p - p.floorToDouble());
+    }
+
+    final Float32List s = Float32List(_aurSheets * _aurSlots * 4);
+    const List<double> speeds = <double>[0.03, 0.12, 0.3], raySpeeds = <double>[0.25, 0.45, 0.8, 1.3];
+    final List<double> amps = <double>[30 + 50 * act, 6 + 34 * act, 0.5 + 9 * act];
+    for (int j = 0; j < _aurSheets; j++) {
+      final List<double> d = defs[j];
+      final double dY = d[0], dW = d[1], dBright = d[2], dAt = d[3], dBelow = d[4], dAbove = d[5], dRays = d[6], dRed = d[7];
+      final Float64List r = field[j];
+      final int o = j * _aurSlots * 4;
+      final double fold = math.min(1.0, dY / 250), g2 = dRays * (0.12 + 0.75 * act);
+      double sum = 0.0;
+      final double breath = 1 + 0.12 * math.sin(phase(r[1] + _auroraTurn(rate(1 / (13 + 18 * r[0]), _aurBreath), time, timeLoop, true, 0.0), 0.0));
+      // 0: where, how thick, how bright, the height of the brightest part
+      // 1: how fast it fades below and above; how uneven it is along its length; how strong the rays are
+      // 2: how much taller a bright ray is; how much lower it reaches, km; the red; how much redder a tall ray is
+      final List<double> first = <double>[dY, dW, dBright * breath, dAt, dBelow, dAbove, 0.3 + 0.4 * act, g2, 0.3 * dRays * (0.4 + act), dRays * (0.6 + 1.6 * act), dRed, 0.35 * dRays * (0.3 + act)];
+      for (int i = 0; i < 12; i++) {
+        s[o + i] = first[i];
+      }
+      // 3..5: the folds: how far, how often (radians a km), where they are now
+      for (int i = 0; i < 3; i++) {
+        final double len = _aurMeander[i] * (0.8 + 0.45 * r[2 + i]), way = r[5 + i] < 0.5 ? -1.0 : 1.0;
+        s[o + 12 + i] = dRays > 0 || i == 0 ? amps[i] * fold : 0.0;
+        s[o + 16 + i] = tau / len;
+        s[o + 20 + i] = phase(r[8 + i] + way * _auroraTurn(rate(speeds[i] * quick / len, _aurFastest), time, timeLoop, false, r[24 + i]), tau / len);
+      }
+      s[o + 19] = dW < 20 ? 1.0 : 0.0; // the pink border belongs to a thin curtain only
+      // 6: the brighter and dimmer stretches: how often, where
+      for (int i = 0; i < 2; i++) {
+        final double lp = _aurPatch[i] * (0.8 + 0.45 * r[11 + i]);
+        s[o + 24 + i] = tau / lp;
+        s[o + 26 + i] = phase(r[13 + i] + (i == 1 ? -1.0 : 1.0) * _auroraTurn(rate(0.08 * quick / lp, _aurFastest), time, timeLoop, false, r[27 + i]), tau / lp);
+      }
+      // 7..9: the rays: how often, where, how strong each scale is
+      final double rayWay = r[15] < 0.5 ? -1.0 : 1.0;
+      for (int i = 0; i < 4; i++) {
+        final double lr = _aurRays[i] * (0.85 + 0.3 * r[16 + i]);
+        s[o + 28 + i] = tau / lr;
+        s[o + 32 + i] = phase(r[20 + i] + (i == 1 ? -rayWay : rayWay) * _auroraTurn(rate(raySpeeds[i] * quick / lr, _aurFastest), time, timeLoop, i == 3, r[29 + i]), tau / lr);
+        s[o + 36 + i] = _aurRayWeight[i];
+        sum += _aurRayWeight[i] * _aurRayWeight[i];
+      }
+      s[o + 15] = math.exp(-g2 * g2 * sum / 4); // keeps a rayed curtain as bright on average as an even one
+      // 10: where the rays bunch: how often, where
+      for (int i = 0; i < 2; i++) {
+        final double lb = _aurBunch[i] * (0.8 + 0.45 * r[33 + i]);
+        s[o + 40 + i] = tau / lb;
+        s[o + 42 + i] = phase(r[35 + i] + (i == 1 ? 1.0 : -1.0) * _auroraTurn(rate(0.1 * quick / lb, _aurFastest), time, timeLoop, false, r[37 + i]), tau / lb);
+      }
+    }
+    return SkyAurora._(
+      width: w,
+      height: h,
+      frame: frame,
+      frame2: frame2,
+      camR: camR,
+      camU: camU,
+      camF: camF,
+      pole: pole,
+      air: air,
+      tint: tint,
+      colG: colG,
+      colR: colR,
+      colP: colP,
+      dimc: dimc,
+      under: under,
+      sheets: s,
+      seen: seen,
+      live: seen >= _aurLive && pace > 0,
+    );
+  }
+
+  /// The polar lights of a scene in one call. See [aurora] for [pixelRatio].
+  SkyAurora? auroraOf(SkyScene scene, double width, double height, {double pixelRatio = 1.0, double seed = 0.0}) {
+    final SunPosition sun = sunPosition(hour: scene.hour, latitude: scene.latitude, dayOfYear: scene.dayOfYear);
+    final SkyMoment moment = prepare(sun.elevation, scene.look);
+    final SkyUniforms u = uniforms(moment, scene.view, width, height, sunAzimuth: sun.azimuth, seed: seed);
+    return aurora(u, moment, scene.view, sun, time: scene.time, timeLoop: scene.timeLoop, pixelRatio: pixelRatio);
+  }
+
+  // ---------- the birds ----------
+
+  /// What a frame asks of its flock; null when the look has no birds. [width] and [height]: the frame, in any unit
+  /// (its shape is what matters). [timeLoop]: the length of the loop the scene's time belongs to, 0 for none; a
+  /// loop shorter than four seconds is flown as if there were none.
+  static SkyFlockAsk? flockAsk(SkyLook look, SkyView view, double width, double height, {double timeLoop = 0.0}) {
+    if (!(look.birds >= 1)) return null;
+    final _FlockFrame g = _FlockFrame(view, width, height);
+    final double loop = timeLoop >= kSkyBirdShort ? timeLoop : 0.0;
+    final int n = math.min(kSkyBirdMost, look.birds);
+    final double near = _clamp(look.birdSize.isNaN || look.birdSize == 0 ? 1.0 : look.birdSize, 0.25, 4.0);
+    final double act = _clamp(look.birdActivity.isNaN ? 0.0 : look.birdActivity, 0.0, 1.0);
+    final double chaos = _clamp(look.birdChaos.isNaN ? 0.0 : look.birdChaos, 0.0, 1.0);
+    final double round = loop > 0 ? loop / (loop / kSkyBirdRound).ceil() : kSkyBirdRound;
+    final double a, b;
+    if (g.dome) {
+      a = (g.a * 100 + 1e-6).floor() / 100;
+      b = a;
+    } else {
+      final bool wide = width > height;
+      final double rung = skyFlockShape(width, height);
+      a = wide ? rung : 1.0;
+      b = (view.horizon * 100 + 1e-6).floor() / 100 * (wide ? 1.0 : rung); // the horizon line, to a hundredth of the height
+    }
+    // Its place, if it is given one: across and up from the middle of its room (the frame's middle and the horizon
+    // line; the disc's middle), in the flock's units, to a thousandth; and how far it roams, to a hundredth.
+    final double range = (_clamp(look.birdRange.isNaN ? 0.0 : look.birdRange, 0.0, 1.0) * 100 + 0.5).floor() / 100;
+    final Offset? place = look.birdAt;
+    List<double?>? at;
+    if (place != null && place.dx.isFinite && place.dy.isFinite) {
+      at = <double?>[
+        ((_clamp(place.dx, 0.0, 1.0) * width - g.cx) / g.unit * 1000 + 0.5).floor() / 1000,
+        ((g.cy - _clamp(place.dy, 0.0, 1.0) * height) / g.unit * 1000 + 0.5).floor() / 1000,
+        range,
+      ];
+    } else if (range < 1) {
+      at = <double?>[null, null, range];
+    }
+    final String key = '${g.dome ? 1 : 0} $a $b $n $near $act ${look.birdSeed} $round $chaos${at == null ? '' : ' at ${at[0]} ${at[1]} ${at[2]}'}';
+    return SkyFlockAsk._(g.dome, a, b, n, near, act, look.birdSeed, round, chaos, at, key);
+  }
+
+  /// The flock that was made for this ask and is still kept; null if there is none.
+  static SkyFlock? flockHeld(SkyFlockAsk ask) {
+    for (int i = 0; i < _flocks.length; i++) {
+      if (_flocks[i].key == ask.key) {
+        final _HeldFlock held = _flocks.removeAt(i);
+        _flocks.insert(0, held);
+        return held.flock;
+      }
+    }
+    return null;
+  }
+
+  /// Keeps a flock for its ask, for example one that was made in another isolate (see [SkyFlockAsk.make]). The
+  /// flocks flown lately are kept, the last used first: no more than eight, and no more than 4,000 birds in all, but
+  /// always the one just given.
+  static void keepFlock(SkyFlockAsk ask, SkyFlock flock) {
+    _flocks.removeWhere((_HeldFlock held) => held.key == ask.key);
+    _flocks.insert(0, _HeldFlock(ask.key, flock));
+    int count = 0;
+    for (int i = 0; i < _flocks.length; i++) {
+      count += _flocks[i].flock.n;
+      if (i > 0 && (i >= 8 || count > _birdHeld)) {
+        _flocks.length = i;
+        break;
+      }
+    }
+  }
+
+  /// The flock of a frame: made once for each shape of room, set of settings and length of round, then kept.
+  /// Making it is the costly part: see [SkyFlockAsk.make].
+  static SkyFlock flockOf(SkyFlockAsk ask) {
+    final SkyFlock? held = flockHeld(ask);
+    if (held != null) return held;
+    final SkyFlock made = ask.make();
+    keepFlock(ask, made);
+    return made;
+  }
+
+  /// The birds of a frame, ready to draw; null when there is nothing to draw (no birds in the look, or too dark for
+  /// them: they go with the last light and are gone by the time the stars come out).
+  ///
+  /// [time]: seconds, the moment of the flight; a widget takes it from a [SkyFlockClock]. [timeLoop]: the length of
+  /// the loop that moment belongs to, 0 for none.
+  /// [pixelRatio]: device pixels per unit of [u]'s width and height. The birds are worked out in device pixels (how
+  /// thin a stroke may be is a matter of pixels): draw them on a canvas scaled by one over it, as `SkyBirdsPainter`
+  /// does.
+  /// [make]: false gives null instead of making a flock that is not kept yet, for a caller that makes it elsewhere
+  /// (see [SkyFlockAsk.make]) and must not be held up.
+  SkyBirds? birds(SkyUniforms u, SkyMoment moment, SkyView view, {double time = 0.0, double timeLoop = 0.0, double pixelRatio = 1.0, bool make = true}) {
+    final SkyFlockAsk? ask = flockAsk(moment.look, view, u.width, u.height, timeLoop: timeLoop);
+    if (ask == null) return null;
+    final SkyFlock? flock = make ? flockOf(ask) : flockHeld(ask);
+    if (flock == null) return null;
+    return birdsFrom(flock, u, moment, view, time: time, pixelRatio: pixelRatio);
+  }
+
+  /// The same for a flock that is at hand.
+  SkyBirds? birdsFrom(SkyFlock s, SkyUniforms u, SkyMoment moment, SkyView view, {double time = 0.0, double pixelRatio = 1.0}) {
+    final double w = u.width * pixelRatio, h = u.height * pixelRatio;
+    final _FlockFrame g = _FlockFrame(view, w, h);
+    final int n = s.n;
+    final Float64List p = s.now;
+    final double unit = g.unit, far = s.far;
+    final bool dome = g.dome;
+    // The moment within the round, taken off exactly: so a moment whole rounds later is the same moment to the last
+    // bit, in the flight and in the wing beats.
+    double t = time;
+    t -= s.round * (t / s.round).floorToDouble();
+    if (!(t >= 0 && t < s.round)) t = 0.0;
+    s.at(t, p);
+    final Float32List out = Float32List(n * kSkyBirdNumbers);
+    final List<double> px = <double>[0.0, 0.0, 0.0, 1.0], wingA = <double>[0.0, 0.0], wingB = <double>[0.0, 0.0];
+    final Float64List pt = Float64List(14);
+    int m = 0;
+    for (int i = 0; i < n; i++) {
+      final int o = i * 7;
+      final double x = p[o], y = p[o + 1], z = p[o + 2], depth = dome ? z : y;
+      if (depth < 0.1) continue;
+      // its size and its wings: while a round closes, on the way to its partner's
+      _birdWings(s, i, t, wingA);
+      double size = s.size[i], t1 = wingA[0], t2 = wingA[1];
+      if (s.ease > 0) {
+        final int j = s.pair[i];
+        _birdWings(s, j, t, wingB);
+        size += (s.size[j] - size) * s.ease;
+        t1 += (wingB[0] - t1) * s.ease;
+        t2 += (wingB[1] - t2) * s.ease;
+      }
+      final double k = far / depth * unit, cx = g.cx + x * k, cy = g.cy - (dome ? y : z) * k, wing = s.span * s.drawn * size, reachPx = 0.6 * wing * k + 2;
+      if (cx < -reachPx || cx > w + reachPx || cy < -reachPx || cy > h + reachPx) continue;
+      // the sky's light behind it: with little of it the bird cannot be told from the sky
+      shade(u, _clamp(cx, 0.5, w - 0.5) / pixelRatio, _clamp(cy, 0.5, h - 0.5) / pixelRatio, px);
+      final double lr = _toLinear(px[0]), lg = _toLinear(px[1]), lb = _toLinear(px[2]), yl = _luma[0] * lr + _luma[1] * lg + _luma[2] * lb;
+      final double cd = -math.log(1 - math.min(yl, 0.999)) * moment.cdPerUnit;
+      final double alpha = _birdAlpha * px[3] * _smoothstep(_birdDark[0], _birdDark[1], math.log(math.max(cd, 1e-9)) * 0.4342945);
+      if (alpha < _birdCut) continue;
+      // which way it faces: forward, to its right, up, with the bank of its turn
+      final double vx = p[o + 3], vy = p[o + 4], vz = p[o + 5];
+      double vl = math.sqrt(vx * vx + vy * vy + vz * vz);
+      if (!(vl > 0)) vl = 1.0;
+      final double fx = vx / vl, fy = vy / vl, fz = vz / vl;
+      final double fh = math.sqrt(fx * fx + fy * fy), rx = fh > 1e-6 ? fy / fh : 1.0, ry = fh > 1e-6 ? -fx / fh : 0.0;
+      final double ux = ry * fz, uy = -rx * fz, uz = rx * fy - ry * fx, cb = math.cos(p[o + 6]), sb = math.sin(p[o + 6]);
+      final double bankRx = rx * cb - ux * sb, bankRy = ry * cb - uy * sb, bankRz = -uz * sb;
+      final double bankUx = ux * cb + rx * sb, bankUy = uy * cb + ry * sb, bankUz = uz * cb;
+      final double c1 = math.cos(t1), s1 = math.sin(t1), c2 = math.cos(t2), s2 = math.sin(t2);
+      // Seven points in the flock's space, each put through the camera by itself. Lengths are shares of the
+      // wingspan: the wings leave the body ahead of its middle, reach a little forward to the wrist and sweep back
+      // from there; the body is a third as long as the wings are wide, the tail the longer end of it.
+      final double dist = math.sqrt(x * x + y * y + z * z), lx = x / dist, ly = y / dist, lz = z / dist; // the line of sight
+      final double sx0 = x + 0.02 * wing * fx, sy0 = y + 0.02 * wing * fy, sz0 = z + 0.02 * wing * fz;
+      for (int j = 0; j < 7; j++) {
+        double qx, qy, qz;
+        final double side = j < 2 ? -1.0 : 1.0;
+        if (j == 2) {
+          qx = sx0;
+          qy = sy0;
+          qz = sz0;
+        } else if (j == 5) {
+          qx = x - 0.2 * wing * fx;
+          qy = y - 0.2 * wing * fy;
+          qz = z - 0.2 * wing * fz;
+        } else if (j == 6) {
+          qx = x + 0.13 * wing * fx;
+          qy = y + 0.13 * wing * fy;
+          qz = z + 0.13 * wing * fz;
+        } else {
+          final double in1 = 0.23 * wing, a1 = side * c1 * in1, b1 = s1 * in1, f1 = 0.05 * wing;
+          qx = sx0 + a1 * bankRx + b1 * bankUx + f1 * fx;
+          qy = sy0 + a1 * bankRy + b1 * bankUy + f1 * fy;
+          qz = sz0 + a1 * bankRz + b1 * bankUz + f1 * fz;
+          if (j == 0 || j == 4) {
+            final double in2 = 0.27 * wing, a2 = side * c2 * in2, b2 = s2 * in2, f2 = -0.15 * wing;
+            qx += a2 * bankRx + b2 * bankUx + f2 * fx;
+            qy += a2 * bankRy + b2 * bankUy + f2 * fy;
+            qz += a2 * bankRz + b2 * bankUz + f2 * fz;
+          }
+        }
+        final double kq = far / (dome ? qz : qy) * unit;
+        pt[j * 2] = g.cx + qx * kq;
+        pt[j * 2 + 1] = g.cy - (dome ? qy : qz) * kq;
+      }
+      // how wide each part of a wing is from here: its chord, as far as its face is turned to the viewer
+      final double upR = bankRx * lx + bankRy * ly + bankRz * lz, upU = bankUx * lx + bankUy * ly + bankUz * lz;
+      final double inL = (s1 * upR + c1 * upU).abs(), inR = (-s1 * upR + c1 * upU).abs(), outL = (s2 * upR + c2 * upU).abs(), outR = (-s2 * upR + c2 * upU).abs();
+      final double thin = 0.014 * wing;
+      final int e = m * kSkyBirdNumbers;
+      for (int j = 0; j < 14; j++) {
+        out[e + j] = pt[j];
+      }
+      out[e + 14] = _birdWide(0.024 * wing * outL, thin, k);
+      out[e + 15] = _birdWide(0.08 * wing * (inL + outL) / 2, thin, k);
+      out[e + 16] = _birdWide(0.1 * wing * (inL + inR) / 2, thin, k);
+      out[e + 17] = _birdWide(0.08 * wing * (inR + outR) / 2, thin, k);
+      out[e + 18] = _birdWide(0.024 * wing * outR, thin, k);
+      out[e + 19] = math.max(_birdFine * 1.4, 0.055 * wing * k);
+      // its tone: the sky's own light behind it, much darker and greyer, with the air's light over it by distance
+      final double haze = _clamp(_mix(_birdHaze[0], _birdHaze[1], (depth - (far - s.deep)) / (2 * s.deep)), 0.0, 0.8);
+      out[e + 20] = _toDisplay(_mix(_birdTone * _mix(lr, yl, _birdGrey), lr, haze));
+      out[e + 21] = _toDisplay(_mix(_birdTone * _mix(lg, yl, _birdGrey), lg, haze));
+      out[e + 22] = _toDisplay(_mix(_birdTone * _mix(lb, yl, _birdGrey), lb, haze));
+      out[e + 23] = alpha;
+      m++;
+    }
+    if (m == 0) return null;
+    return SkyBirds._(m, Float32List.sublistView(out, 0, m * kSkyBirdNumbers), dome, g.cx, g.cy, g.edge, w, h);
+  }
+
+  /// The birds of a scene in one call. See [birds] for [pixelRatio].
+  SkyBirds? birdsOf(SkyScene scene, double width, double height, {double pixelRatio = 1.0}) {
+    final SunPosition sun = sunPosition(hour: scene.hour, latitude: scene.latitude, dayOfYear: scene.dayOfYear);
+    final SkyMoment moment = prepare(sun.elevation, scene.look);
+    final SkyUniforms u = uniforms(moment, scene.view, width, height, sunAzimuth: sun.azimuth);
+    return birds(u, moment, scene.view, time: scene.time, timeLoop: scene.timeLoop, pixelRatio: pixelRatio);
   }
 
   // ---------- a plain gradient ----------

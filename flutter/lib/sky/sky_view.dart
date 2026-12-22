@@ -10,8 +10,13 @@
 //     and in dome mode it does not show which side the sun is on
 // TbaSky draws with the shader when it loads and with the gradient until then, or when it cannot load.
 //
-// At night the stars are drawn over either of them, as a layer of their own (SkyStarsPainter). They shimmer on a
-// clock the widget keeps, about thirty times a second, and only while there are stars to see.
+// Over either of them, each a layer of its own and each only when there is something of it to see:
+//   - the night's stars (SkyStarsPainter)
+//   - the polar lights, when the look asks for them (SkyAuroraPainter, with a shader of their own, shaders/aurora.frag)
+//   - a flock of birds, when the look asks for them (SkyBirdsPainter)
+// The widget keeps one clock for what moves in them: the stars shimmer and the lights play about thirty times a
+// second, the birds fly at every frame, and the clock runs only while one of the layers has drawn something whose
+// movement can be seen.
 //
 // Give the widget a size from outside (Positioned.fill, SizedBox, Expanded): it fills what it is given.
 
@@ -223,6 +228,210 @@ class SkyStarsPainter extends CustomPainter {
   }
 }
 
+/// Draws the polar lights over a sky and its stars, with the fragment shader shaders/aurora.frag. It draws nothing
+/// while there is nothing to see of them: with [SkyLook.aurora] at 0, by day, through most of twilight.
+///
+/// Paint it after the sky and the stars, on their canvas or on a layer over them. The shader gives a colour with an
+/// alpha, so an ordinary Paint puts the light where it belongs.
+class SkyAuroraPainter extends CustomPainter {
+  SkyAuroraPainter({
+    required this.shader,
+    required this.model,
+    required this.moment,
+    required this.view,
+    required this.sun,
+    this.pixelRatio = 1.0,
+    this.seed = 0.0,
+    this.time,
+    this.timeLoop = 0.0,
+    this.onLights,
+  }) : super(repaint: time);
+
+  /// From `FragmentProgram.fromAsset('shaders/aurora.frag')`.
+  final ui.FragmentShader shader;
+  final SkyModel model;
+  final SkyMoment moment;
+  final SkyView view;
+
+  /// From [SkyModel.sunPosition] or [SkyModel.sunAt]: its latitude says which pole the lights stand towards.
+  final SunPosition sun;
+
+  /// Device pixels per logical pixel: MediaQuery's devicePixelRatio. The lights are drawn in device pixels.
+  final double pixelRatio;
+
+  /// The sky painter's seed, so that the grain of the two layers moves together.
+  final double seed;
+
+  /// Seconds: what they move on. The painter reads it at every paint and repaints when it changes. null keeps them still.
+  final ValueListenable<double>? time;
+
+  /// Seconds after which [time] starts again, for a movement that closes without a seam. 0 = it need not.
+  final double timeLoop;
+
+  /// Told at every paint whether the lights need a clock: whether they were drawn and their movement can be seen
+  /// ([SkyAurora.live]). [TbaSky] runs its clock by it.
+  final ValueChanged<bool>? onLights;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (size.isEmpty) return;
+    final SkyUniforms u = model.uniforms(moment, view, size.width, size.height, sunAzimuth: sun.azimuth, seed: seed);
+    final SkyAurora? lights = model.aurora(u, moment, view, sun, time: time?.value ?? 0.0, timeLoop: timeLoop, pixelRatio: pixelRatio);
+    onLights?.call(lights != null && lights.live);
+    if (lights == null) return;
+    final Float32List floats = lights.pack();
+    for (int i = 0; i < floats.length; i++) {
+      shader.setFloat(i, floats[i]);
+    }
+    // In device pixels, the shader's own measure. Where there is no light it gives nothing at all.
+    canvas.save();
+    canvas.scale(1 / pixelRatio);
+    canvas.drawRect(Rect.fromLTWH(0.0, 0.0, lights.width, lights.height), Paint()..shader = shader);
+    canvas.restore();
+  }
+
+  @override
+  bool shouldRepaint(SkyAuroraPainter oldDelegate) {
+    return !identical(oldDelegate.model, model) ||
+        !identical(oldDelegate.moment, moment) ||
+        oldDelegate.view != view ||
+        !_sameSun(oldDelegate.sun, sun) ||
+        oldDelegate.pixelRatio != pixelRatio ||
+        oldDelegate.seed != seed ||
+        oldDelegate.timeLoop != timeLoop ||
+        !identical(oldDelegate.time, time) ||
+        !identical(oldDelegate.shader, shader);
+  }
+}
+
+const int _birdsACall = 800; // birds in one call: the corners of a call are numbered in 16 bits
+Float32List _birdPos = Float32List(0); // kept from picture to picture, and made larger when a flock is larger
+Int32List _birdCol = Int32List(0);
+Uint16List _birdIdx = Uint16List(0);
+
+/// Draws [birds] on a canvas whose unit is one device pixel of the frame they were made for (see [SkyModel.birds]):
+/// every bird as triangles ([skyBirdMesh]), a whole flock in one call or two. Nothing is drawn outside the frame or
+/// beyond its horizon.
+void paintSkyBirds(Canvas canvas, SkyBirds birds) {
+  final int most = math.min(birds.count, _birdsACall);
+  if (_birdCol.length < most * kSkyBirdCorners) {
+    _birdPos = Float32List(most * kSkyBirdCorners * 2);
+    _birdCol = Int32List(most * kSkyBirdCorners);
+    _birdIdx = Uint16List(most * kSkyBirdIndices);
+  }
+  canvas.save();
+  if (birds.dome) {
+    canvas.clipRect(Rect.fromLTWH(0.0, 0.0, birds.width, birds.height));
+    canvas.clipPath(Path()..addOval(Rect.fromCircle(center: Offset(birds.cx, birds.cy), radius: birds.edge)));
+  } else {
+    canvas.clipRect(Rect.fromLTRB(0.0, 0.0, birds.width, math.min(birds.edge, birds.height)));
+  }
+  // The paint has no shader, so each corner's own colour is what is drawn, as ordinary ink over the picture.
+  final Paint paint = Paint();
+  for (int from = 0; from < birds.count; from += _birdsACall) {
+    final int n = math.min(_birdsACall, birds.count - from);
+    skyBirdMesh(birds.data, from, n, _birdPos, _birdCol, _birdIdx);
+    final ui.Vertices vertices = ui.Vertices.raw(
+      ui.VertexMode.triangles,
+      Float32List.sublistView(_birdPos, 0, n * kSkyBirdCorners * 2),
+      colors: Int32List.sublistView(_birdCol, 0, n * kSkyBirdCorners),
+      indices: Uint16List.sublistView(_birdIdx, 0, n * kSkyBirdIndices),
+    );
+    canvas.drawVertices(vertices, BlendMode.dst, paint);
+    vertices.dispose();
+  }
+  canvas.restore();
+}
+
+/// Draws a flock of birds over a sky: the last layer, over the sky, the stars and the polar lights. It draws
+/// nothing while the look has no birds, and nothing when it is too dark for them.
+class SkyBirdsPainter extends CustomPainter {
+  SkyBirdsPainter({
+    required this.model,
+    required this.moment,
+    required this.view,
+    required this.sun,
+    this.pixelRatio = 1.0,
+    this.time,
+    this.timeLoop = 0.0,
+    this.clock,
+    this.make = true,
+    this.made = 0,
+    this.onMissing,
+    this.onBirds,
+  }) : super(repaint: time);
+
+  final SkyModel model;
+  final SkyMoment moment;
+  final SkyView view;
+  final SunPosition sun;
+
+  /// Device pixels per logical pixel: MediaQuery's devicePixelRatio. The birds are drawn in device pixels.
+  final double pixelRatio;
+
+  /// Seconds: what they fly on. The painter reads it at every paint and repaints when it changes. null keeps them
+  /// where they are at the start of their round.
+  final ValueListenable<double>? time;
+
+  /// Seconds after which [time] starts again, for a flight that closes without a seam. 0 = it need not.
+  final double timeLoop;
+
+  /// Turns [time] into the time of the flight, so that a flock that is new to the widget starts at the start of its
+  /// round. null: [time] is the time of the flight as it is.
+  final SkyFlockClock? clock;
+
+  /// false: a flock that is not kept yet is not made here, which would hold the UI up for as long as it takes. The
+  /// painter then draws nothing and says so through [onMissing]: make the flock elsewhere ([SkyFlockAsk.make]),
+  /// keep it ([SkyModel.keepFlock]) and give the next painter another [made].
+  final bool make;
+
+  /// Any number that changes when a flock has been made: the painter repaints for it.
+  final int made;
+  final ValueChanged<SkyFlockAsk>? onMissing;
+
+  /// Told at every paint whether birds were drawn, which is when they need a clock. [TbaSky] runs its clock by it.
+  final ValueChanged<bool>? onBirds;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (size.isEmpty) return;
+    final SkyFlockAsk? ask = SkyModel.flockAsk(moment.look, view, size.width, size.height, timeLoop: timeLoop);
+    final SkyFlock? flock = ask == null ? null : (make ? SkyModel.flockOf(ask) : SkyModel.flockHeld(ask));
+    if (ask == null || flock == null) {
+      if (ask != null) onMissing?.call(ask);
+      onBirds?.call(false);
+      return;
+    }
+    // The flight's clock starts when the flock is there to be drawn, not while it is being made.
+    final double seconds = time?.value ?? 0.0;
+    final SkyUniforms u = model.uniforms(moment, view, size.width, size.height, sunAzimuth: sun.azimuth);
+    final SkyBirds? birds = model.birdsFrom(flock, u, moment, view, time: clock?.at(ask, seconds) ?? seconds, pixelRatio: pixelRatio);
+    onBirds?.call(birds != null);
+    if (birds == null) return;
+    canvas.save();
+    canvas.scale(1 / pixelRatio);
+    paintSkyBirds(canvas, birds);
+    canvas.restore();
+  }
+
+  @override
+  bool shouldRepaint(SkyBirdsPainter oldDelegate) {
+    return !identical(oldDelegate.model, model) ||
+        !identical(oldDelegate.moment, moment) ||
+        oldDelegate.view != view ||
+        !_sameSun(oldDelegate.sun, sun) ||
+        oldDelegate.pixelRatio != pixelRatio ||
+        oldDelegate.timeLoop != timeLoop ||
+        oldDelegate.make != make ||
+        oldDelegate.made != made ||
+        !identical(oldDelegate.time, time) ||
+        !identical(oldDelegate.clock, clock);
+  }
+}
+
+// Makes a flock: for another isolate, through compute().
+SkyFlock _flockMade(SkyFlockAsk ask) => ask.make();
+
 /// The sky at one moment.
 class TbaSky extends StatefulWidget {
   /// A moment of the design day: [hour] is solar time, 12 = the sun at its highest.
@@ -237,6 +446,7 @@ class TbaSky extends StatefulWidget {
     this.useShader = true,
     this.seed = 0.0,
     this.shimmer = true,
+    this.moving = true,
     this.trail = 0.0,
     this.child,
   }) : sun = null;
@@ -251,6 +461,7 @@ class TbaSky extends StatefulWidget {
     this.useShader = true,
     this.seed = 0.0,
     this.shimmer = true,
+    this.moving = true,
     this.trail = 0.0,
     this.child,
   })  : hour = 12.0,
@@ -259,6 +470,9 @@ class TbaSky extends StatefulWidget {
 
   /// Where the shader is declared in pubspec.yaml. Inside a package it is 'packages/<name>/shaders/sky.frag'.
   static String shaderAsset = 'shaders/sky.frag';
+
+  /// Where the polar lights' shader is declared in pubspec.yaml. It is loaded only when a look asks for the lights.
+  static String auroraShaderAsset = 'shaders/aurora.frag';
 
   final SkyModel model;
   final double hour;
@@ -276,6 +490,11 @@ class TbaSky extends StatefulWidget {
   /// The stars also stay still for people who ask their device for less motion.
   final bool shimmer;
 
+  /// false keeps the polar lights and the birds still, where they are: at the start of their clock if they have
+  /// not moved yet. They are still drawn; to have none, give a look with `aurora: 0` and `birds: 0`. They also
+  /// stay still for people who ask their device for less motion.
+  final bool moving;
+
   /// Hours of sky that pass during one frame while the hour is being animated: the stars are then drawn as streaks
   /// that long. Leave it at 0 when the hour stands still.
   final double trail;
@@ -287,55 +506,111 @@ class TbaSky extends StatefulWidget {
 
 class _TbaSkyState extends State<TbaSky> with SingleTickerProviderStateMixin {
   static Future<ui.FragmentProgram>? _program; // compiled once for the whole app
-  static const Duration _starStep = Duration(milliseconds: 33); // the stars' shimmer: about thirty pictures a second
+  static Future<ui.FragmentProgram>? _lightsProgram; // the polar lights' shader: the same, when a look first asks for them
+  static const Duration _step = Duration(milliseconds: 33); // the stars' shimmer and the lights: about thirty pictures a second
   ui.FragmentShader? _shader;
+  ui.FragmentShader? _lightsShader;
+  bool _shaderAsked = false; // each shader is asked for once: one that cannot load is not tried again at every rebuild
+  bool _lightsAsked = false;
   SkyMoment? _moment;
   double? _momentElevation;
   SkyLook? _momentLook;
   SkyModel? _momentModel;
 
-  // The clock the stars shimmer on. It runs only while the star layer has a star to draw whose shimmer can be seen.
-  late final Ticker _starTicker;
+  // One clock for all that moves. It runs only while a layer has drawn something whose movement can be seen: each
+  // layer says so at every paint. The stars and the lights read it in steps, the birds at every frame.
+  late final Ticker _ticker;
   final ValueNotifier<double> _starTime = ValueNotifier<double>(0.0);
-  Duration _starLast = Duration.zero;
-  double _starBase = 0.0; // where the clock stood when it last stopped: it goes on from there
+  final ValueNotifier<double> _lightTime = ValueNotifier<double>(0.0);
+  final ValueNotifier<double> _flight = ValueNotifier<double>(0.0);
+  Duration _last = Duration.zero; // when the stars and the lights last took a step
+  double _clock = 0.0; // seconds the clock has run
+  double _base = 0.0; // where it stood when it last stopped: it goes on from there
   bool _shimmer = false; // whether the stars may shimmer at all: build decides
+  bool _moving = false; // whether the lights and the birds may move at all: build decides
+  bool _starsLive = false, _lightsLive = false, _birdsLive = false;
+
+  // The birds: their flight's own clock, and the flocks that are being made in the background.
+  final SkyFlockClock _flockClock = SkyFlockClock();
+  final Set<String> _making = <String>{};
+  int _flocksMade = 0;
 
   @override
   void initState() {
     super.initState();
-    _starTicker = createTicker(_starTick);
+    _ticker = createTicker(_tick);
     if (widget.useShader) _loadShader();
+    if (widget.look.aurora > 0) _loadLights();
   }
 
-  void _starTick(Duration elapsed) {
-    if (elapsed - _starLast < _starStep) return;
-    _starLast = elapsed;
-    _starTime.value = _starBase + elapsed.inMicroseconds / 1e6;
+  void _tick(Duration elapsed) {
+    _clock = _base + elapsed.inMicroseconds / 1e6;
+    if (_birdsLive && _moving) _flight.value = _clock;
+    if (elapsed - _last < _step) return;
+    _last = elapsed;
+    if (_starsLive && _shimmer) _starTime.value = _clock;
+    if (_lightsLive && _moving) _lightTime.value = _clock;
   }
 
-  // The star layer says at every paint whether it drew a star whose shimmer can be seen. So there is no clock by
-  // day, none through bright twilight, and none when the stars are to stay still.
-  void _starsDrawn(bool any) {
+  // Starts the clock when a layer needs it and stops it when none does. So there is no clock by day without
+  // birds, none through bright twilight, and none when everything is to stay still.
+  void _run() {
     if (!mounted) return;
-    final bool run = any && _shimmer;
-    if (run == _starTicker.isActive) return;
+    final bool run = (_starsLive && _shimmer) || ((_lightsLive || _birdsLive) && _moving);
+    if (run == _ticker.isActive) return;
     if (run) {
-      _starLast = Duration.zero;
-      _starTicker.start();
+      _last = Duration.zero;
+      _ticker.start();
     } else {
-      _starTicker.stop();
-      _starBase = _starTime.value;
+      _ticker.stop();
+      _base = _clock;
     }
+  }
+
+  // Each layer says at every paint whether it drew something that moves.
+  void _starsDrawn(bool any) {
+    _starsLive = any;
+    _run();
+  }
+
+  void _lightsDrawn(bool any) {
+    _lightsLive = any;
+    _run();
+  }
+
+  void _birdsDrawn(bool any) {
+    _birdsLive = any;
+    _run();
+  }
+
+  // The bird layer asks for a flock it has not got. Making one takes tenths of a second, so it is made in another
+  // isolate, and the layer draws its birds when the flock is there.
+  void _flockMissing(SkyFlockAsk ask) {
+    if (!_making.add(ask.key)) return;
+    compute<SkyFlockAsk, SkyFlock>(_flockMade, ask).then((SkyFlock flock) {
+      SkyModel.keepFlock(ask, flock);
+      _making.remove(ask.key);
+      if (mounted) {
+        setState(() {
+          _flocksMade++;
+        });
+      }
+    }, onError: (Object error) {
+      // It stays in _making, so that it is not tried again at every paint.
+      debugPrint('TBA Sky: no birds, their flock could not be made ($error)');
+    });
   }
 
   @override
   void didUpdateWidget(TbaSky oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (widget.useShader && _shader == null) _loadShader();
+    if (widget.look.aurora > 0) _loadLights();
   }
 
   Future<void> _loadShader() async {
+    if (_shaderAsked) return;
+    _shaderAsked = true;
     try {
       final ui.FragmentProgram program = await (_program ??= ui.FragmentProgram.fromAsset(TbaSky.shaderAsset));
       if (!mounted || _shader != null) return;
@@ -348,11 +623,29 @@ class _TbaSkyState extends State<TbaSky> with SingleTickerProviderStateMixin {
     }
   }
 
+  // The lights have no plain form: without their shader there are none.
+  Future<void> _loadLights() async {
+    if (_lightsAsked) return;
+    _lightsAsked = true;
+    try {
+      final ui.FragmentProgram program = await (_lightsProgram ??= ui.FragmentProgram.fromAsset(TbaSky.auroraShaderAsset));
+      if (!mounted || _lightsShader != null) return;
+      setState(() {
+        _lightsShader = program.fragmentShader();
+      });
+    } catch (error) {
+      debugPrint('TBA Sky: no polar lights, their shader did not load ($error)');
+    }
+  }
+
   @override
   void dispose() {
-    _starTicker.dispose();
+    _ticker.dispose();
     _starTime.dispose();
+    _lightTime.dispose();
+    _flight.dispose();
     _shader?.dispose();
+    _lightsShader?.dispose();
     super.dispose();
   }
 
@@ -371,12 +664,22 @@ class _TbaSkyState extends State<TbaSky> with SingleTickerProviderStateMixin {
     final CustomPainter painter = shader != null
         ? SkyShaderPainter(shader: shader, model: widget.model, moment: moment, view: widget.view, sunAzimuth: sun.azimuth, seed: widget.seed)
         : SkyGradientPainter(model: widget.model, moment: moment, view: widget.view, sunAzimuth: sun.azimuth);
+    final double pixelRatio = MediaQuery.maybeDevicePixelRatioOf(context) ?? 1.0;
+    final bool still = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
     // The star layer has a painter whenever the sun is down. That painter draws nothing until the first star shows.
     final bool night = widget.look.stars > 0 && sun.elevation < 0;
-    _shimmer = night && widget.shimmer && widget.look.twinkle > 0 && !(MediaQuery.maybeDisableAnimationsOf(context) ?? false);
-    if (!_shimmer) _starsDrawn(false);
-    // Three layers, the same three at every hour, so that the child keeps its state from day to night.
-    // The stars are a layer of their own, so that their shimmer repaints the dots and not the sky under them.
+    _shimmer = night && widget.shimmer && widget.look.twinkle > 0 && !still;
+    _moving = widget.moving && !still;
+    // The lights' and the birds' layers have a painter whenever the look asks for them. Those painters draw nothing
+    // while there is nothing to see: the lights by day, the birds in the dark.
+    final ui.FragmentShader? lightsShader = widget.look.aurora > 0 ? _lightsShader : null;
+    final bool birds = widget.look.birds >= 1;
+    if (!night) _starsLive = false;
+    if (lightsShader == null) _lightsLive = false;
+    if (!birds) _birdsLive = false;
+    _run();
+    // Five layers, the same five at every hour, so that the child keeps its state from day to night.
+    // What moves has layers of its own, so that it repaints itself and not the sky under it.
     return Stack(
       fit: StackFit.passthrough,
       children: <Widget>[
@@ -391,10 +694,52 @@ class _TbaSkyState extends State<TbaSky> with SingleTickerProviderStateMixin {
                       moment: moment,
                       view: widget.view,
                       sun: sun,
-                      pixelRatio: MediaQuery.maybeDevicePixelRatioOf(context) ?? 1.0,
+                      pixelRatio: pixelRatio,
                       trail: widget.trail,
                       time: _shimmer ? _starTime : null,
                       onStars: _starsDrawn,
+                    )
+                  : null,
+            ),
+          ),
+        ),
+        Positioned.fill(
+          child: RepaintBoundary(
+            child: CustomPaint(
+              willChange: _moving && lightsShader != null,
+              painter: lightsShader != null
+                  ? SkyAuroraPainter(
+                      shader: lightsShader,
+                      model: widget.model,
+                      moment: moment,
+                      view: widget.view,
+                      sun: sun,
+                      pixelRatio: pixelRatio,
+                      seed: widget.seed,
+                      time: _lightTime, // it stands still while nothing moves, so the lights stay as they are
+                      onLights: _lightsDrawn,
+                    )
+                  : null,
+            ),
+          ),
+        ),
+        Positioned.fill(
+          child: RepaintBoundary(
+            child: CustomPaint(
+              willChange: _moving && birds,
+              painter: birds
+                  ? SkyBirdsPainter(
+                      model: widget.model,
+                      moment: moment,
+                      view: widget.view,
+                      sun: sun,
+                      pixelRatio: pixelRatio,
+                      time: _flight, // the same: a flock that is held still stays where it is
+                      clock: _flockClock,
+                      make: false,
+                      made: _flocksMade,
+                      onMissing: _flockMissing,
+                      onBirds: _birdsDrawn,
                     )
                   : null,
             ),
@@ -421,6 +766,7 @@ class TbaSkyNow extends StatefulWidget {
     this.starEvery = const Duration(seconds: 2),
     this.useShader = true,
     this.shimmer = true,
+    this.moving = true,
     this.child,
   });
 
@@ -433,6 +779,7 @@ class TbaSkyNow extends StatefulWidget {
   final Duration starEvery;
   final bool useShader;
   final bool shimmer; // see TbaSky.shimmer
+  final bool moving; // see TbaSky.moving
   final Widget? child;
 
   @override
@@ -480,6 +827,6 @@ class _TbaSkyNowState extends State<TbaSkyNow> {
 
   @override
   Widget build(BuildContext context) {
-    return TbaSky.forSun(model: widget.model, sun: _sun, look: widget.look, view: widget.view, useShader: widget.useShader, shimmer: widget.shimmer, child: widget.child);
+    return TbaSky.forSun(model: widget.model, sun: _sun, look: widget.look, view: widget.view, useShader: widget.useShader, shimmer: widget.shimmer, moving: widget.moving, child: widget.child);
   }
 }

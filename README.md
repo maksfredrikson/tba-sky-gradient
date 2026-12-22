@@ -78,7 +78,7 @@ Off by default. One setting in the look turns them on: arcs and curtains of ligh
 - **A place on the frame.** `auroraAt: [across, down]` puts them where the picture needs them: two shares of the frame, from its left edge and from its top (`[0.5, 0.4]` is the middle, a little above half way up). The display is turned to stand in the direction that point looks in, whichever way the frame faces, and its main arc is moved until the curtain's lower edge passes through the point. So the place stays where it is when the frame turns, and `auroraHeight` is not read. Two limits: the lower edge goes no higher than about half way up the sky (a point above that gets the nearest arc there is, whose rays reach the zenith), and no lower than a few degrees over the horizon. In the dome the place is a point of the disc.
 - **Movement.** They move on the scene's `time`, the clock the stars shimmer on. At pace 1 they move as in nature, which is slow: rays drift, the brightness swells and fades over tens of seconds, and the folds hardly move in the seconds a person looks. That is right behind an interface. A higher `auroraPace` is a time-lapse: at 40 the curtain sways visibly in a loop of ten seconds. Nothing is driven past about half a turn a second, so a quick pace does not flicker. With `timeLoop` the movement closes: every wave makes a whole number of turns or sways out and back, and the frame after the last is the first. With reduced motion, a held frame or `auroraPace: 0` they are one still picture.
 
-They are drawn as a third pass over the sky and the stars, by a shader of their own; the sky's shader is unchanged. With `aurora: 0` every picture is byte for byte what it was before they existed. `TBASky.frame()` returns them as `aurora` (null when they are off or could not be seen), and `TBASky.auroraPixel()` is the reference for one pixel. Without a graphics card they are drawn by the CPU as a still picture. The Flutter form does not have them yet.
+They are drawn as a third pass over the sky and the stars, by a shader of their own; the sky's shader is unchanged. With `aurora: 0` every picture is byte for byte what it was before they existed. `TBASky.frame()` returns them as `aurora` (null when they are off or could not be seen), and `TBASky.auroraPixel()` is the reference for one pixel. Without a graphics card they are drawn by the CPU as a still picture. The Flutter form has them too, with the same shader and another last step: see `flutter/README.md`.
 
 ## Using it
 
@@ -169,7 +169,14 @@ It gives the lowest contrast in that part of the picture (left, top, right, bott
 
 ### In the app (Flutter)
 
-See `flutter/README.md`. In short: a Dart port of the model, the same shader as a Flutter fragment shader, and two ways of drawing: the shader (the exact picture) or a plain gradient (costs next to nothing).
+See `flutter/README.md`. In short: a Dart port of the model, the same shaders as Flutter fragment shaders, and two ways of drawing the sky: the shader (the exact picture) or a plain gradient (costs next to nothing). The stars, the polar lights and the birds are layers over either, with the same settings as here: a look's `aurora` and `auroraAt` say how intense the lights are and where they stand, `birdAt` and `birdRange` where the flock flies.
+
+Two things are drawn another way there than on the web, and each has a tool that measures the difference in JavaScript:
+
+- **The lights' last step.** The web screens the lights over the picture; the Flutter shader gives a colour with an alpha, worked out against the sky the model expects under them, which costs a canvas nothing extra. `node tools/flutter-lights.cjs` draws both ways in twelve scenes. At night they are the same to one step of 255 except on the stars; on a star they differ by under one step on average and by up to 29 at a single pixel; in twilight, in a frame turned from the glow, by up to 7.
+- **The birds as triangles.** The web works out a bird's strokes pixel by pixel; a canvas draws triangles. `tools/flutter-birds.cjs` is that mesh (76 corners and 102 triangles a bird), line for line what the Dart does, and `node tools/flutter-birds.cjs` fills the triangles as a GPU does and holds them to the web's picture in eight flocks: the same ink within 2%, and a mean difference of 1 to 3.6 steps of 255 over the pixels a flock touches. `--pictures` writes both, magnified, into `out/`.
+
+None of the Dart has been compiled or run: see Not verified.
 
 ## Smoothness and cost
 
@@ -259,13 +266,13 @@ With `timeLoop` set the flight closes: the frame after the last is the first, to
 
 ### Where they are drawn, and why not in the sky's shader
 
-The last pass, after the sky, the stars and the polar lights: one small rectangle a bird, its strokes worked out in that pass's own fragment shader. The sky's shader is unchanged, and so is the Flutter one.
+The last pass, after the sky, the stars and the polar lights: one small rectangle a bird, its strokes worked out in that pass's own fragment shader. The sky's shader is unchanged, and so is the Flutter one. (In the Flutter form the birds are triangles: see In the app.)
 
 - **Why a layer.** A flock has a memory: where a bird is depends on where it was. A fragment shader has none and works in single precision, and it would have to test every pixel of the sky against every bird for something that covers a few hundred pixels. As a layer the flock costs nothing where there is no bird.
 - **What it costs to draw.** At 1170×2532 on a Mac's graphics card (Apple M5), a day's run with the flock moving on in every frame: 1.25 ms a frame without birds, 1.35 with 40, 1.51 with 150, 2.02 with 600, 2.31 with 800 and 3.92 with 2,000. Of what a large flock adds, about three quarters is arithmetic before drawing (the flock's steps, and each bird's shape and tone) and the rest the drawing itself; of what a small one adds, a third to a half. Measured with `node tools/render.cjs speed --birds 800`. With the birds off the sky costs what it did before the layer.
 - **The reference.** `TBASky.render()` draws the birds on the CPU the way the graphics card blends them, and `node tools/render.cjs check` compares the two in twelve scenes with birds, among them 1,200 birds in the closing stretch of a loop, 800 at the strongest looseness, a flock kept to a corner of its frame, and a flock in front of the polar lights in deep twilight: within 1.3 of 255. Without a graphics card that same code draws them.
 - **What runs when nothing else moves.** While birds are in the picture `TBASkyGL.background()` redraws 30 times a second, as it does for the stars. When it is too dark for them, or where the device asks for reduced motion, nothing is redrawn for them.
-- **Not in the app yet.** The Flutter form has no birds. The flock is about five hundred lines of plain arithmetic in `src/sky-core.js` that would port to Dart as they stand, and the list it gives can be drawn by a `CustomPainter` over the sky. None of that is written.
+- **In the app's form too.** `flutter/lib/sky/sky_flock.dart` is the flight in Dart, line for line, and a painter draws the list as triangles. It is written and not yet compiled: see `flutter/README.md`.
 
 ### Using them
 
@@ -326,9 +333,11 @@ node tools/check-birds.cjs --engine --pictures
 | `src/sky-table.js`, `data/` | The baked table |
 | `dist/` | Built: `tba-sky.js` (the library, 356 KB), `index.html` (the demo), `background.html` (the example page), `tba-sky-demo.html` (the demo as one self-contained file, to send or open anywhere), `render.html` |
 | `index.html` | Sends the GitHub Pages address on to `dist/` |
-| `flutter/` | The app's form: Dart model and widgets, shader, table, test |
+| `flutter/` | The app's form: Dart model, flight and widgets, the two shaders, table, test |
 | `tools/bake.cjs` | Bakes the table (`--haze`, `--alpha`, `--ozone`) |
 | `tools/build.cjs` | Builds `dist/` and `flutter/` from `src/`. Run it after any change |
+| `tools/flutter-lights.cjs` | The polar lights as the Flutter form puts them over the picture, measured against the web's way (`--pictures`) |
+| `tools/flutter-birds.cjs` | The birds as the triangles the Flutter form draws, and that mesh measured against the web's picture (`--pictures`) |
 | `tools/render.cjs` | Stills, kit, video, frames, screenshots, `check`, `speed` |
 | `tools/check-smooth.cjs` | Steps and jumps in the animation (`--scan`, `--rate`, `--stars`, `--lights`) |
 | `tools/gif.cjs` | A looping GIF from numbered frames |
@@ -344,13 +353,19 @@ After changing anything in `src/`:
 node tools/build.cjs && node tools/check-smooth.cjs --scan && node tools/check-smooth.cjs --stars && node tools/check-smooth.cjs --lights && node tools/render.cjs check
 ```
 
+After changing the lights' shader or how a bird is drawn, also:
+
+```bash
+node tools/flutter-lights.cjs && node tools/flutter-birds.cjs
+```
+
 ## Not verified
 
 - Nothing was run on a real phone, in Safari or in Firefox. The demo and the example page were run in Chrome only (headless, at desktop size and at 390×844). What the polar lights cost on a phone has not been measured.
 - The stars' shimmer was judged from single frames and from numbers (how much each star changes from frame to frame), not by watching it. How it feels over a minute behind real text is for a person to say; `twinkle` is the setting to turn.
 - The polar lights were judged from still frames and contact sheets only: not side by side with photographs, and not by someone who has stood under them. Their movement was judged from frames a few seconds apart and from numbers (how much the picture changes from one frame to the next, whether a loop closes), not by watching it play.
 - The GIFs that `tools/gif.cjs` writes were decoded in Chrome and compared with their frames. They were not opened in other viewers or uploaded anywhere.
-- The Flutter code was not compiled or run: there was no Flutter SDK on the Mac it was written on. Its test compares the Dart port with numbers the JavaScript wrote, stars included, and has not been run either.
+- The Flutter code was not compiled or run: there was no Flutter SDK on the Mac it was written on. That holds for all of it, the polar lights, the flock's flight and the birds' triangles included: about 4,900 lines of Dart written against the JavaScript and read through. Its test compares the Dart with numbers the JavaScript wrote (the sky, the stars, the lights' shader inputs, the flight, the drawn birds, their triangles) and has not been run either. What the two tools above measure is the arithmetic in JavaScript, not what a phone draws. One part of the Dart was run after a fashion: the bird mesh, turned into JavaScript line by line by a script, gave the tools' mesh bit for bit for 5,470 birds in eight flocks.
 - Video was played back in Chrome and read by macOS. It was not uploaded to any social platform, which re-encodes.
 - The birds were built from single frames, sheets of frames, real-size crops and numbers (how many are away from the body, how far apart they keep, how far they fly the same way, how fast, how steeply they bank), which do not show motion. The flowing flight was then watched as video by a person, and approved. The looseness added after that (`birdChaos`) has been judged from frames, sheets and numbers only (how many bodies, how many birds in neither part, how soon the parts are one again): whether it reads as a flock coming apart and together, and how much of it is right, is for a person to say, and `birdChaos` is the setting to turn. Whether the flight feels calm over a minute behind real text is for a person to say too; `birdActivity` is the setting for that.
 - The birds were drawn in Chrome on one Mac. Their cost on a phone has not been measured.

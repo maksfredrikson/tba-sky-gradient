@@ -2,3 +2,8 @@
 out/
 
 .DS_Store
+
+# What Flutter writes when the test is run in flutter/
+flutter/.dart_tool/
+flutter/build/
+flutter/pubspec.lock

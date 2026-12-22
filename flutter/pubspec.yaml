@@ -1,0 +1,25 @@
+# Only for running the test in this folder: see README.md, "Trying it here first".
+# The app does not use this file. It gets the files by copy and lists the table and the shaders in its own pubspec.
+name: tba_sky
+description: The TBA sky model's Flutter form, as a folder that can run its own test.
+publish_to: none
+version: 0.0.0
+
+environment:
+  sdk: ">=3.4.0 <4.0.0"
+  flutter: ">=3.22.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+
+flutter:
+  assets:
+    - assets/sky/sky-table.bin
+  shaders:
+    - shaders/sky.frag
+    - shaders/aurora.frag

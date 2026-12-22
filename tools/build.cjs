@@ -74,6 +74,7 @@ write(at('dist', 'render.html'), `<!DOCTYPE html>
 
 /* ---------- Flutter ---------- */
 write(at('flutter', 'shaders', 'sky.frag'), GL.FRAGMENT_FLUTTER);
+write(at('flutter', 'shaders', 'aurora.frag'), GL.AURORA_FRAGMENT_FLUTTER);
 fs.mkdirSync(at('flutter', 'assets', 'sky'), { recursive: true });
 fs.copyFileSync(at('data', 'sky-table.bin'), at('flutter', 'assets', 'sky', 'sky-table.bin'));
 console.log('  flutter/assets/sky/sky-table.bin  ' + (fs.statSync(at('data', 'sky-table.bin')).size / 1024).toFixed(1) + ' KB');
@@ -133,7 +134,77 @@ const double kSkyMieCap = ${meta.mieCap};
     }
     stars.push({ scene: f.scene, width: f.width, height: f.height, pixelRatio: k, count: S ? S.count : 0, live: !!(S && S.live), dots });
   }
-  write(at('flutter', 'test', 'sky_vectors.json'), JSON.stringify({ note: 'Made by tools/build.cjs from src/sky-core.js. The Dart port must give these numbers.', table: { nSun: meta.nSun, nAz: meta.nAz, nEl: meta.nEl }, cases, stars }, null, 1));
+  /* The polar lights and the birds. A scene's look is written as its base and what is changed in it; like the
+     stars, a frame is worked out here at its device size. */
+  const r7 = v => +Math.fround(v).toPrecision(7);
+  const sceneOf = sc => Sky.merge(sc, { look: Sky.merge(Sky.LOOKS[sc.look.base], Object.assign({}, sc.look, { base: undefined })) });
+  const north = { hour: 22, latitude: 69, dayOfYear: 355 };
+  /* the lights: every number the shader takes, in its order */
+  const lights = [];
+  const lightFrames = [
+    { scene: Object.assign({ time: 5, look: { base: 'tba', aurora: 0.6 }, view: { compass: 0, top: 60 } }, north), width: 390, height: 844, pixelRatio: 3 },
+    { scene: Object.assign({ time: 40, look: { base: 'tba', aurora: 1, auroraActivity: 1, auroraHeight: 0.7, auroraShift: 2.5 }, view: { compass: 40, top: 75 } }, north), width: 360, height: 640, pixelRatio: 2 },
+    { scene: Object.assign({ time: 2, look: { base: 'tba', aurora: 0.8, auroraActivity: 0.6, auroraHeight: 0.8 }, view: { mode: 'dome' } }, north), width: 400, height: 400, pixelRatio: 2 },
+    { scene: { hour: 20, latitude: 69, dayOfYear: 355, time: 7.3, timeLoop: 12, look: { base: 'tba', aurora: 0.7, auroraHeight: 0.35 }, view: { compass: 330, horizon: 0.8, top: 60 } }, width: 390, height: 844, pixelRatio: 3 },
+    { scene: { hour: 1, latitude: -45, dayOfYear: 172, time: 1, look: { base: 'tba', aurora: 0.7, auroraFringe: 1 }, view: { heading: 150 } }, width: 432, height: 936, pixelRatio: 2.5 },
+    { scene: { hour: 23, latitude: 64, dayOfYear: 60, time: 3.3, timeLoop: 8, look: { base: 'measured', aurora: 0.8, auroraActivity: 0.8, auroraPace: 40 }, view: { compass: 20, top: 80 } }, width: 1080, height: 1350, pixelRatio: 1 },
+    { scene: Object.assign({ time: 4, look: { base: 'tba', aurora: 0.7, auroraAt: [0.3, 0.6] }, view: { compass: 270 } }, north), width: 390, height: 844, pixelRatio: 3 },
+    { scene: { hour: 23, latitude: 40, dayOfYear: 80, time: 2, look: { base: 'tba', aurora: 0.8, auroraActivity: 0.6, auroraAt: [0.7, 0.3] }, view: { mode: 'dome' } }, width: 400, height: 400, pixelRatio: 2 },
+    { scene: { hour: 16, latitude: 69, dayOfYear: 355, time: 3, look: { base: 'tba', aurora: 1, auroraActivity: 0.8, auroraHeight: 0.6 }, view: { compass: 274 } }, width: 390, height: 844, pixelRatio: 3 },    // twilight: they are coming out
+    { scene: { hour: 12, look: { base: 'tba', aurora: 1 } }, width: 390, height: 844, pixelRatio: 3 }      // by day: none
+  ];
+  for (const f of lightFrames) {
+    const k = f.pixelRatio, U = Sky.frame(sceneOf(f.scene), f.width * k, f.height * k, 0), A = U.aurora;
+    let packed = null;
+    if (A) {
+      packed = [U.width, U.height, 0, 0];
+      for (const part of [A.frame, A.frame2, A.camR, A.camU, A.camF, A.pole, A.air, A.tint, A.colG, A.colR, A.colP, A.dimc]) for (let i = 0; i < 4; i++) packed.push(part[i] || 0);
+      for (const v of A.under) packed.push(v);
+      for (const v of A.sheets) packed.push(v);
+      packed = packed.map(r7);
+    }
+    lights.push({ scene: f.scene, width: f.width, height: f.height, pixelRatio: k, live: !!(A && A.live), seen: A ? r6(A.seen) : 0, packed });
+  }
+  /* the birds: the flight itself (seven numbers a bird, which the Dart has to give to the last digit: the flock is
+     made of additions, multiplications, divisions and square roots alone), and what is drawn of it (24 numbers a bird) */
+  const flocks = [], meshFrom = [];
+  const flockFrames = [
+    { scene: { hour: 8, time: 12.3, look: { base: 'tba', birds: 60, birdSize: 3 }, view: { compass: 90 } }, width: 390, height: 844, pixelRatio: 3, at: [0, 12.3, 236.4] },
+    { scene: { hour: 18.4, time: 5.1, timeLoop: 8, look: { base: 'tba', birds: 40, birdSize: 4, birdActivity: 1 }, view: { compass: 270 } }, width: 360, height: 640, pixelRatio: 2, at: [5.1, 7.4] },
+    { scene: { hour: 10, time: 30, look: { base: 'tba', birds: 80, birdSize: 3 }, view: { mode: 'dome' } }, width: 400, height: 400, pixelRatio: 2, at: [30] },
+    { scene: { hour: 18.3, time: 27, timeLoop: 30, look: { base: 'tba', birds: 300, birdActivity: 0.6, birdChaos: 1 }, view: { compass: 270 } }, width: 390, height: 844, pixelRatio: 3, at: [8, 27] },
+    { scene: { hour: 17.5, time: 9, look: { base: 'tba', birds: 200, birdSize: 2, birdAt: [0.25, 0.3], birdRange: 0 }, view: { compass: 270 } }, width: 390, height: 844, pixelRatio: 3, at: [9] },
+    { scene: { hour: 10, time: 30, look: { base: 'tba', birds: 150, birdSize: 2.5, birdAt: [0.7, 0.35], birdRange: 0.3 }, view: { mode: 'dome' } }, width: 400, height: 400, pixelRatio: 2, at: [30] },
+    { scene: { hour: 9.5, time: 40, look: { base: 'tba', birds: 120, birdSize: 2, birdChaos: 0, birdSeed: 7 }, view: { compass: 90 } }, width: 844, height: 390, pixelRatio: 3, at: [40] },
+    { scene: { hour: 17, time: 21.7, look: { base: 'tba', birds: 50, birdSize: 3.5, birdRange: 0.5 }, view: { heading: 0, horizon: 0.8, top: 60 } }, width: 390, height: 844, pixelRatio: 3, at: [21.7] },
+    { scene: { hour: 12, time: 3, look: { base: 'measured', birds: 200 }, view: { compass: 180 } }, width: 390, height: 844, pixelRatio: 1, at: [3] },     // small and thin: strokes under a pixel
+    { scene: { hour: 23, time: 3, look: { base: 'tba', birds: 60 } }, width: 390, height: 844, pixelRatio: 3, at: [] }                                       // too dark for them: none drawn
+  ];
+  for (const f of flockFrames) {
+    const k = f.pixelRatio, U = Sky.frame(sceneOf(f.scene), f.width * k, f.height * k, 0), B = U.birds, S = Sky.flockOf(U, Sky.flockFrame(U)), P = new Float64Array(S.n * 7);
+    const pick = [0, 1, Math.floor(S.n / 2), S.n - 1], flight = [], drawn = [];
+    for (const t of f.at) {
+      Sky.flockAt(S, t, P);
+      flight.push({ time: t, ease: S.ease, birds: pick.map(i => ({ bird: i, numbers: Array.from(P.subarray(i * 7, i * 7 + 7)) })) });
+    }
+    for (let i = 0; B && i < B.count; i += Math.max(1, Math.floor(B.count / 3))) drawn.push({ bird: i, numbers: Array.from(B.data.subarray(i * 24, i * 24 + 24)).map(r7) });
+    flocks.push({ scene: f.scene, width: f.width, height: f.height, pixelRatio: k, n: S.n, round: S.L, count: B ? B.count : 0, clip: B ? B.clip.map(r6) : null, flight, drawn });
+    if (B) meshFrom.push(B);
+  }
+  /* the birds as triangles: a bird's 24 numbers, exactly as they are held, and the corners and colours of its mesh */
+  const { birdMesh, CORNERS, INDICES } = require('./flutter-birds.cjs');
+  const mesh = [];
+  for (const B of [meshFrom[0], meshFrom[1], meshFrom[2], meshFrom[8]]) for (const i of [0, Math.floor(B.count / 2), B.count - 1]) {
+    const pos = new Float32Array(CORNERS * 2), col = new Int32Array(CORNERS), idx = new Uint32Array(INDICES);
+    birdMesh(B.data, i, 1, pos, col, idx);
+    mesh.push({ bird: Array.from(B.data.subarray(i * 24, i * 24 + 24)), positions: Array.from(pos).map(v => Math.round(v * 1e4) / 1e4), colors: Array.from(col), indices: Array.from(idx.subarray(0, 36)) });
+  }
+  /* one number or one short list to a line: the long lists are put back on one line each */
+  const text = JSON.stringify({ note: 'Made by tools/build.cjs from src/sky-core.js. The Dart port must give these numbers.', table: { nSun: meta.nSun, nAz: meta.nAz, nEl: meta.nEl }, cases, stars, lights, flocks, mesh }, null, 1)
+    .replace(/\[\n\s+(-?[\d.e+-]+(?:,\n\s+-?[\d.e+-]+)*)\n\s+\]/g, (m, body) => '[' + body.replace(/,\n\s+/g, ', ') + ']');
+  write(at('flutter', 'test', 'sky_vectors.json'), text);
   console.log('  stars in the test frames: ' + stars.map(s => s.count).join(', '));
+  console.log('  lights in the test frames: ' + lights.map(l => l.packed ? Math.round(l.seen * 255) + ' of 255' : 'none').join(', '));
+  console.log('  birds drawn in the test frames: ' + flocks.map(f => f.count + ' of ' + f.n).join(', '));
 }
 console.log('built.');

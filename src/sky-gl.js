@@ -326,6 +326,31 @@
   var FRAG = 'precision highp float;\n' + SHADER + '\nvoid main() { gl_FragColor = tbaSky(vec2(gl_FragCoord.x, u_res.y - gl_FragCoord.y)); }\n';
   var FLUTTER = '#version 460 core\n\n// Generated from src/sky-gl.js by tools/build.cjs. Do not edit here.\n\n#include <flutter/runtime_effect.glsl>\n\nprecision highp float;\n\nout vec4 fragColor;\n\n' +
     SHADER + '\n\nvoid main() {\n  fragColor = tbaSky(FlutterFragCoord().xy);\n}\n';
+  /* The polar lights for Flutter: the same code, with another last step. The web screens the layer over the picture
+     (picture + (1 - picture) * value). A Flutter canvas has that blend too, but pays for it with a copy of the
+     picture every frame, and it wants a colour with an alpha, which the web's layer is not. So this form gives one:
+       alpha = the largest of the value's three, colour = value * (1 - sky) + sky * alpha
+     where sky is the sky the model expects at that height of the frame. Drawn over the picture the ordinary way,
+     that lands exactly where the screen does wherever the picture is that sky. Where it is not (to the side of the
+     frame's middle in twilight; on a star) the two differ a little: tools/flutter-lights.cjs measures it.
+     u_res is read here because nothing else in this form reads it, and a uniform that is never read may be dropped,
+     which would shift every number after it. */
+  var AURORA_FLUTTER = '#version 460 core\n\n// Generated from src/sky-gl.js by tools/build.cjs. Do not edit here.\n// The polar lights, as a colour with an alpha: draw it over the sky and its stars with an ordinary Paint.\n\n#include <flutter/runtime_effect.glsl>\n\nprecision highp float;\n\nout vec4 fragColor;\n\n' +
+    AURORA_SHADER + [
+      '',
+      '',
+      'void main() {',
+      '  vec2 frag = min(FlutterFragCoord().xy, u_res.xy);',
+      '  vec3 v = tbaAuroraLayer(frag).rgb;',
+      '  float al = max(v.r, max(v.g, v.b));',
+      '  float t = u_pole.w < 0.5 ? (u_frame.w - frag.y) / u_frame.w : 1.0 - length((frag - u_frame.xy) / u_frame.z) / u_frame.w;',
+      '  float xr = clamp(t, 0.0, 1.0) * ' + (AU.rows - 1).toFixed(1) + ';',
+      '  vec3 sky = vec3(0.0);',
+      '  for (int k = 0; k < ' + AU.rows + '; k++) sky += max(0.0, 1.0 - abs(xr - float(k))) * u_under[k].xyz;',
+      '  vec3 d0 = tbaSrgb(sky);',
+      '  fragColor = vec4(v * (1.0 - d0) + d0 * al, al);',
+      '}',
+      ''].join('\n');
 
   /* The birds, when the look asks for them, are the last pass, over everything else a picture has. Every bird is a
      small rectangle, two triangles, round its seven points; how much of a pixel its strokes cover is worked out per
@@ -608,7 +633,7 @@
 
   var api = {
     SHADER: SHADER, FRAGMENT_WEBGL: FRAG, FRAGMENT_FLUTTER: FLUTTER, UNIFORMS: UNIFORMS, pack: pack, lastError: null,
-    AURORA_SHADER: AURORA_SHADER, AURORA_FRAGMENT_WEBGL: AURORA_FRAG, AURORA_UNIFORMS: AURORA_UNIFORMS,
+    AURORA_SHADER: AURORA_SHADER, AURORA_FRAGMENT_WEBGL: AURORA_FRAG, AURORA_FRAGMENT_FLUTTER: AURORA_FLUTTER, AURORA_UNIFORMS: AURORA_UNIFORMS,
     create: function (canvas, opts) { return (!(opts && opts.cpu) && createGL(canvas, opts)) || createCPU(canvas); },
     background: background
   };

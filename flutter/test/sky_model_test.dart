@@ -6,6 +6,7 @@
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
+import 'dart:ui' show Offset;
 
 import 'package:flutter_test/flutter_test.dart';
 
@@ -13,7 +14,30 @@ import '../lib/sky/sky_model.dart';
 
 double _d(dynamic v) => (v as num).toDouble();
 
-SkyLook _look(dynamic v) => v == 'measured' ? SkyLook.measured : SkyLook.tba;
+// A look is written as its name, or as its base and what is changed in it (the polar lights and the birds).
+SkyLook _look(dynamic v) {
+  if (v is! Map<String, dynamic>) return v == 'measured' ? SkyLook.measured : SkyLook.tba;
+  final SkyLook base = v['base'] == 'measured' ? SkyLook.measured : SkyLook.tba;
+  double? d(String k) => v[k] == null ? null : _d(v[k]);
+  int? n(String k) => v[k] == null ? null : (v[k] as num).toInt();
+  Offset? at(String k) => v[k] == null ? null : Offset(_d((v[k] as List<dynamic>)[0]), _d((v[k] as List<dynamic>)[1]));
+  return base.copyWith(
+    aurora: d('aurora'),
+    auroraActivity: d('auroraActivity'),
+    auroraHeight: d('auroraHeight'),
+    auroraFringe: d('auroraFringe'),
+    auroraShift: d('auroraShift'),
+    auroraPace: d('auroraPace'),
+    auroraAt: at('auroraAt'),
+    birds: n('birds'),
+    birdSize: d('birdSize'),
+    birdActivity: d('birdActivity'),
+    birdChaos: d('birdChaos'),
+    birdSeed: n('birdSeed'),
+    birdAt: at('birdAt'),
+    birdRange: d('birdRange'),
+  );
+}
 
 SkyView _view(Map<String, dynamic>? v) {
   if (v == null) return const SkyView();
@@ -120,4 +144,123 @@ void main() {
       }
     });
   }
+
+  // The polar lights: every number their shader takes, in its order. The frame's device pixel ratio is part of the
+  // case: the lights are worked out in device pixels.
+  for (final dynamic raw in vectors['lights'] as List<dynamic>) {
+    final Map<String, dynamic> c = raw as Map<String, dynamic>;
+    final Map<String, dynamic> sc = c['scene'] as Map<String, dynamic>;
+    test('the same polar lights as the JavaScript for ${jsonEncode(sc)} at ${c['width']} x ${c['height']}', () {
+      final SkyAurora? lights = model.auroraOf(_scene(sc), _d(c['width']), _d(c['height']), pixelRatio: _d(c['pixelRatio']));
+      final List<dynamic>? want = c['packed'] as List<dynamic>?;
+      expect(lights == null, want == null, reason: 'whether there are lights to draw');
+      if (lights == null || want == null) return;
+      expect(lights.live, c['live'] as bool, reason: 'whether their movement can be seen');
+      expect(lights.seen, closeTo(_d(c['seen']), 1e-4), reason: 'the most they could add to the picture');
+      final Float32List packed = lights.pack();
+      expect(packed.length, SkyAurora.floatCount);
+      expect(packed.length, want.length);
+      for (int i = 0; i < want.length; i++) {
+        expect(packed[i], _near(_d(want[i]), 1e-4), reason: 'uniform float $i');
+      }
+    });
+  }
+
+  // The birds. First the flight itself: seven numbers a bird (where it is, where it is heading, how it banks), which
+  // have to come out the same to the last digits, because a flock magnifies the smallest difference. Then what is
+  // drawn of it: 24 numbers a bird, in device pixels.
+  for (final dynamic raw in vectors['flocks'] as List<dynamic>) {
+    final Map<String, dynamic> c = raw as Map<String, dynamic>;
+    final Map<String, dynamic> sc = c['scene'] as Map<String, dynamic>;
+    test('the same birds as the JavaScript for ${jsonEncode(sc)} at ${c['width']} x ${c['height']}', () {
+      final SkyScene scene = _scene(sc);
+      final double w = _d(c['width']), h = _d(c['height']);
+      final SkyFlockAsk? ask = SkyModel.flockAsk(scene.look, scene.view, w, h, timeLoop: scene.timeLoop);
+      expect(ask, isNotNull);
+      final SkyFlock flock = SkyModel.flockOf(ask!);
+      expect(flock.n, (c['n'] as num).toInt(), reason: 'how many birds fly');
+      expect(flock.round, closeTo(_d(c['round']), 1e-12), reason: 'the length of a round');
+      final Float64List now = Float64List(flock.n * 7);
+      for (final dynamic entry in c['flight'] as List<dynamic>) {
+        final Map<String, dynamic> moment = entry as Map<String, dynamic>;
+        flock.at(_d(moment['time']), now);
+        expect(flock.ease, closeTo(_d(moment['ease']), 1e-12), reason: 'how far the round has closed at ${moment['time']} s');
+        for (final dynamic b in moment['birds'] as List<dynamic>) {
+          final int at = ((b as Map<String, dynamic>)['bird'] as num).toInt();
+          final List<dynamic> want = b['numbers'] as List<dynamic>;
+          for (int k = 0; k < 7; k++) {
+            expect(now[at * 7 + k], closeTo(_d(want[k]), 1e-9), reason: 'bird $at at ${moment['time']} s, number $k (x, y, z, heading x, y, z, bank)');
+          }
+        }
+      }
+      final SkyBirds? birds = model.birdsOf(scene, w, h, pixelRatio: _d(c['pixelRatio']));
+      expect(birds?.count ?? 0, (c['count'] as num).toInt(), reason: 'how many birds are drawn');
+      if (birds == null) return;
+      final List<dynamic> clip = c['clip'] as List<dynamic>;
+      expect(birds.dome, _d(clip[0]) > 0.5, reason: 'a disc or a window');
+      expect(birds.cx, _near(_d(clip[1]), 1e-5));
+      expect(birds.cy, _near(_d(clip[2]), 1e-5));
+      expect(birds.edge, _near(_d(clip[3]), 1e-5), reason: 'where the horizon cuts them off');
+      for (final dynamic entry in c['drawn'] as List<dynamic>) {
+        final int at = ((entry as Map<String, dynamic>)['bird'] as num).toInt();
+        final List<dynamic> want = entry['numbers'] as List<dynamic>;
+        for (int k = 0; k < kSkyBirdNumbers; k++) {
+          expect(birds.data[at * kSkyBirdNumbers + k], _near(_d(want[k]), 2e-4), reason: 'bird $at, number $k (seven points, six half-widths, r, g, b, alpha)');
+        }
+      }
+    });
+  }
+
+  // The birds as triangles: the corners and colours of a bird's mesh.
+  test('the same triangles for a bird as the JavaScript', () {
+    final List<dynamic> meshes = vectors['mesh'] as List<dynamic>;
+    final Float32List positions = Float32List(kSkyBirdCorners * 2 * 2);
+    final Int32List colors = Int32List(kSkyBirdCorners * 2);
+    final Uint16List indices = Uint16List(kSkyBirdIndices * 2);
+    for (int m = 0; m < meshes.length; m++) {
+      // two birds in one call: this one and the next, so that the second bird's place in the lists is checked too
+      final Map<String, dynamic> c = meshes[m] as Map<String, dynamic>, next = meshes[(m + 1) % meshes.length] as Map<String, dynamic>;
+      final Float32List two = Float32List.fromList(<double>[
+        for (final dynamic v in c['bird'] as List<dynamic>) _d(v),
+        for (final dynamic v in next['bird'] as List<dynamic>) _d(v),
+      ]);
+      skyBirdMesh(two, 0, 2, positions, colors, indices);
+      for (int bird = 0; bird < 2; bird++) {
+        final Map<String, dynamic> want = bird == 0 ? c : next;
+        final List<dynamic> wantPos = want['positions'] as List<dynamic>, wantCol = want['colors'] as List<dynamic>, wantIdx = want['indices'] as List<dynamic>;
+        for (int i = 0; i < kSkyBirdCorners * 2; i++) {
+          expect(positions[bird * kSkyBirdCorners * 2 + i], closeTo(_d(wantPos[i]), 1e-3), reason: 'mesh $m, bird $bird, corner ${i ~/ 2}, ${i.isEven ? 'x' : 'y'}');
+        }
+        for (int i = 0; i < kSkyBirdCorners; i++) {
+          final int got = colors[bird * kSkyBirdCorners + i] & 0xFFFFFFFF, wanted = (wantCol[i] as num).toInt() & 0xFFFFFFFF;
+          expect(got & 0xFFFFFF, wanted & 0xFFFFFF, reason: 'mesh $m, bird $bird, corner $i: its colour');
+          expect(((got >> 24) - (wanted >> 24)).abs(), lessThanOrEqualTo(1), reason: 'mesh $m, bird $bird, corner $i: how strong it is');
+        }
+        for (int i = 0; i < wantIdx.length; i++) {
+          expect(indices[bird * kSkyBirdIndices + i], (wantIdx[i] as num).toInt() + bird * kSkyBirdCorners, reason: 'mesh $m, bird $bird, index $i');
+        }
+      }
+      for (int i = 0; i < indices.length; i++) {
+        expect(indices[i], lessThan(2 * kSkyBirdCorners), reason: 'index $i points at a corner of the call');
+      }
+    }
+  });
+
+  // What a frame asks of its flock, and the clock a widget flies it on.
+  test('the same flight for the same shape of frame, and a new flock starts at the start of its round', () {
+    final SkyLook look = SkyLook.tba.copyWith(birds: 60);
+    final SkyFlockAsk? a = SkyModel.flockAsk(look, const SkyView(), 390.0, 844.0);
+    final SkyFlockAsk? b = SkyModel.flockAsk(look, const SkyView(), 780.0, 1688.0);
+    final SkyFlockAsk? other = SkyModel.flockAsk(look.copyWith(birds: 61), const SkyView(), 390.0, 844.0);
+    expect(SkyModel.flockAsk(SkyLook.tba, const SkyView(), 390.0, 844.0), isNull, reason: 'no birds in the look');
+    expect(a, isNotNull);
+    expect(a!.key, b!.key, reason: 'the same frame at twice the size shows the same flight');
+    expect(a.key == other!.key, isFalse);
+    final SkyFlockClock clock = SkyFlockClock();
+    expect(clock.at(a, 100.0), 0.0);
+    expect(clock.at(a, 100.5), closeTo(0.5, 1e-12));
+    expect(clock.at(a, 110.0), closeTo(1.5, 1e-12), reason: 'nothing drawn for a while: the flight goes on from where it was, a second on');
+    expect(clock.at(other, 111.0), 0.0, reason: 'another flock starts at the start of its round');
+    expect(clock.at(null, 7.0), 7.0);
+  });
 }
