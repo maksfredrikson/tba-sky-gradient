@@ -12,19 +12,34 @@
    node tools/check-birds.cjs --pictures    also: stills against the frames of a run, drawn in headless Chrome (slower)
    node tools/check-birds.cjs --only=loop   one of them: same, loop, holds or cost
    node tools/check-birds.cjs --thorough    nine times as many flocks in `holds` (ten minutes or so)
+   node tools/check-birds.cjs --chaos=0     every flock at that looseness (the look's birdChaos, 0 to 1). Without it the
+                                            flocks are flown at 0.5, the default, and some at 0 and at 1
+
+   A flock that is not loose (birdChaos 0) is held to staying one body. A loose one is meant to break in two and close
+   up: it is held to two bodies (a third group of five birds or more for no longer than it takes to fly its own
+   length), to being one again when a break is over, and to few stragglers.
 
    Exit code 1 when something is not as it should be. */
 const fs = require('fs'), path = require('path'), { execFileSync } = require('child_process');
 const ROOT = path.join(__dirname, '..'), CORE = path.join(ROOT, 'src', 'sky-core.js');
 const argv = process.argv.slice(2), has = k => argv.includes('--' + k);
+const asked = (argv.find(a => a.indexOf('--chaos=') === 0) || '').slice(8), CHAOS = asked === '' ? null : Math.max(0, Math.min(1, +asked));
+/* the looseness a flock of the checks is flown at: the one asked for, else its own, else the default */
+function loose(o) { return CHAOS !== null ? Object.assign({}, o, { chaos: CHAOS }) : o; }
 const SIZES = { post: [1080, 1350], story: [1080, 1920], wide: [1920, 1080], square: [1080, 1080], phone: [1170, 2532] };
 let failed = 0;
 function say(ok, text) { console.log('  ' + (ok ? 'ok   ' : 'NOT  ') + text); if (!ok) failed++; }
-/* the model as if it had just been loaded: no flock flown yet */
-function fresh() { delete require.cache[require.resolve(CORE)]; return require(CORE); }
+/* the model as if it had just been loaded: no flock flown yet. (The one loaded before is let go of here too: Node
+   keeps every module a file has asked for, and thousands of models are more memory than a machine has.) */
+function fresh() {
+  const id = require.resolve(CORE), old = require.cache[id], at = old ? module.children.indexOf(old) : -1;
+  if (at >= 0) module.children.splice(at, 1);
+  delete require.cache[id];
+  return require(CORE);
+}
 function sceneOf(o) {
   return { hour: o.hour === undefined ? 10 : o.hour, view: Object.assign({ compass: 90 }, o.view), timeLoop: o.loop || 0,
-    look: { saturation: 1.2, teal: 0.6, glow: 0.25, birds: o.birds === undefined ? 40 : o.birds, birdSize: o.size || 1, birdActivity: o.activity === undefined ? 0.4 : o.activity, birdSeed: o.seed || 1 } };
+    look: { saturation: 1.2, teal: 0.6, glow: 0.25, birds: o.birds === undefined ? 40 : o.birds, birdSize: o.size || 1, birdActivity: o.activity === undefined ? 0.4 : o.activity, birdChaos: o.chaos === undefined ? 0.5 : o.chaos, birdSeed: o.seed || 1 } };
 }
 function birdsAt(Sky, o, t) { const sz = SIZES[o.frame || 'post'], U = Sky.frame(Object.assign(sceneOf(o), { time: t }), sz[0], sz[1], 0); return U.birds ? U.birds.data : new Float32Array(0); }
 function same(a, b) { if (a.length !== b.length) return false; for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false; return true; }
@@ -34,7 +49,7 @@ const fix = (v, n) => v.toFixed(n === undefined ? 2 : n);
 /* ---------- same ---------- */
 function checkSame() {
   console.log('The same moment, the same flock');
-  const cases = [{}, { view: { mode: 'dome' }, frame: 'square' }, { loop: 8, frame: 'story', birds: 25 }, { loop: 45, frame: 'wide', activity: 1, seed: 3 }, { birds: 300, activity: 0.7, frame: 'square' }];
+  const cases = [{}, { view: { mode: 'dome' }, frame: 'square' }, { loop: 8, frame: 'story', birds: 25, chaos: 1 }, { loop: 45, frame: 'wide', activity: 1, seed: 3, chaos: 0 }, { birds: 300, activity: 0.7, frame: 'square', chaos: 1 }].map(loose);
   const moments = [0, 0.4, 7.25, 31.9, 52, 119.99, 239.9, 240, 250.5, 3607.25, -5.5];
   cases.forEach(o => {
     const want = moments.map(t => birdsAt(fresh(), o, t));                      // each asked for with nothing known
@@ -53,8 +68,8 @@ function checkSame() {
     say(!bad.length, JSON.stringify(o) + ': ' + moments.length + ' moments, reached six ways' + (bad.length ? ' DIFFER: ' + bad.slice(0, 4).join('; ') : ' and whole rounds later, are the same to the last bit'));
   });
   /* another seed, another number, another size of bird: another flock (the settings are not ignored) */
-  const base = birdsAt(fresh(), {}, 12), others = [{ seed: 2 }, { birds: 41 }, { size: 1.5 }, { activity: 0.7 }].every(o => !same(birdsAt(fresh(), o, 12), base));
-  say(others, 'another seed, number, size or liveliness gives another flock');
+  const base = birdsAt(fresh(), {}, 12), others = [{ seed: 2 }, { birds: 41 }, { size: 1.5 }, { activity: 0.7 }, { chaos: 0.4 }, { chaos: 0 }].every(o => !same(birdsAt(fresh(), o, 12), base));
+  say(others, 'another seed, number, size, liveliness or looseness gives another flock');
   say(birdsAt(fresh(), { birds: 0 }, 12).length === 0 && fresh().frame(sceneOf({ birds: 0 }), 1080, 1350, 0).birds === null, 'no birds asked for: none made');
   /* a small preview is a pixel or so off its frame's proportions, and must still get the frame's own flock: every
      preview from 100 pixels on its shorter side up to the frame, its longer side rounded either way */
@@ -75,7 +90,7 @@ function checkSame() {
 /* ---------- loop ---------- */
 function checkLoop() {
   console.log('A loop closes');
-  [{ loop: 4 }, { loop: 6 }, { loop: 8 }, { loop: 12 }, { loop: 20 }, { loop: 45 }, { loop: 600 }, {}, { loop: 20, birds: 800, activity: 0.7 }].forEach(o => {
+  [{ loop: 4 }, { loop: 6, chaos: 1 }, { loop: 8 }, { loop: 12, chaos: 0 }, { loop: 20 }, { loop: 45, chaos: 1 }, { loop: 600 }, {}, { chaos: 0 }, { loop: 20, birds: 800, activity: 0.7 }, { loop: 30, birds: 800, activity: 0.6, chaos: 1 }].map(loose).forEach(o => {
     const Sky = fresh(), S = flockOf(Sky, o), L = S.L, n = S.n, dt = 1 / 30, pair = Sky.flockPairs(S);
     const a = new Float64Array(n * 7), b = new Float64Array(n * 7), c = new Float64Array(n * 7), d = new Float64Array(n * 7);
     const closes = same(birdsAt(Sky, o, L), birdsAt(Sky, o, 0)) && same(birdsAt(Sky, o, L + 1.7), birdsAt(Sky, o, 1.7)) && same(birdsAt(Sky, o, 5 * L - 0.3), birdsAt(Sky, o, L - 0.3));
@@ -130,7 +145,7 @@ function checkLoop() {
     if (F < L) for (let t = 0; t < L - F; t += every * Math.max((L - F) / 240, S.dt)) { Sky.flockAt(S, t, a); const sp = spacing(); closeFree = Math.min(closeFree, sp[0]); nearestFree += sp[1]; momentsFree++; }
     mean /= count; nearest /= moments; nearestFree /= Math.max(1, momentsFree);
     const drift = 1.875 * far / F, speed = S.speed / S.span;                    // the easing is fastest halfway: 1.875 times its mean
-    say(closes && even, (o.loop ? 'a loop of ' + o.loop + ' s' : 'no loop') + (o.birds ? ', ' + o.birds + ' birds' : '') + ' (the flock\'s round: ' + fix(L, 0) + ' s, ' + S.wheels + (S.eights ? ' eight' : ' wheel') + (S.wheels === 1 ? '' : 's') + ', ' + fix(speed, 1) + ' wingspans a second): ' +
+    say(closes && even, (o.loop ? 'a loop of ' + o.loop + ' s' : 'no loop') + (o.birds ? ', ' + o.birds + ' birds' : '') + ', looseness ' + (o.chaos === undefined ? 0.5 : o.chaos) + ' (the flock\'s round: ' + fix(L, 0) + ' s, ' + S.wheels + (S.eights ? ' eight' : ' wheel') + (S.wheels === 1 ? '' : 's') + ', ' + fix(speed, 1) + ' wingspans a second): ' +
       (closes ? 'the last moment is the first' : 'DOES NOT CLOSE') + ', the step across the seam is off its neighbours by ' + fix(100 * seam.jolt, 1) + ' % (at other steps of the round: up to ' + fix(100 * other.jolt, 1) + ' %)' +
       (seam.whole ? ', in the picture by ' + fix(seam.px, 2) + ' px at most (elsewhere up to ' + fix(other.px, 2) + '; a step is up to ' + fix(seam.step, 1) + ' px) and ' + fix(seam.shade, 4) + ' in colour' : ', NOT ALL BIRDS IN THE PICTURE') +
       '. The closing eases over ' + fix(F, 0) + ' s and moves a bird by ' + fix(mean, 1) + ' wingspans on average, ' + fix(far, 1) + ' at most: at its fastest ' + fix(100 * drift / speed, 0) + ' % of the flying speed. While it does a bird is ' + fix(nearest) + ' wingspans from its nearest on average and the nearest two are ' + fix(close) + ' apart' +
@@ -158,58 +173,121 @@ function checkHolds() {
     cases.push({ frame: big[3], birds: big[0], activity: big[1], loop: big[2], seed: 1, size: 1, view: big[3] === 'square' ? { mode: 'dome' } : { horizon: 1 } });
     if (thorough && big[0] === 800) cases.push({ frame: big[3], birds: big[0], activity: big[1], loop: big[2], seed: 2, size: 2.5, view: { horizon: 0.8 } });
   }
-  const worst = { apart: 1, away: 0, awayMean: 0, out: 0, below: 0, alone: 0, lone: 0, close: 1e9, bank: 0 }, t0 = Date.now(); let flagged = 0, whole = 0, nearly = 0;
+  /* how loose each is flown: as it is by default, as loose as it gets and not at all, in turn; or all of them as --chaos= says */
+  cases.forEach((o, i) => { o.chaos = CHAOS !== null ? CHAOS : [0.5, 1, 0, 0.5, 1][i % 5]; });
+  const tally = () => ({ n: 0, flagged: 0, whole: 0, nearly: 0, apart: 1, away: 0, awayMean: 0, out: 0, below: 0, alone: 0, lone: 0, close: 1e9, bank: 0, who: null });
+  const one = tally(), free = Object.assign(tally(), { cut: 0, cuts: 0, two: 0, bodies: 0, threes: 0, strays: 0, strayOf: 0, way: 1, back: [], all: 0, some: 0, none: 0 }), t0 = Date.now();
+  /* one model flies them all: a flock is the same flock however it is come by (that is the first check), and the
+     model keeps only the last few */
+  const Sky = fresh();
   for (const o of cases) {
-    const Sky = fresh(), S = flockOf(Sky, o), n = S.n, P = new Float64Array(n * 7), span = S.span, link = S.near * S.near, of = new Int32Array(n), size = new Int32Array(n), near = new Float64Array(n);
+    const S = flockOf(Sky, o), n = S.n, P = new Float64Array(n * 7), span = S.span, of = new Int32Array(n), size = new Int32Array(n), near = new Float64Array(n), unit = new Float64Array(n * 3), head = new Float64Array(n * 3), with1 = new Int32Array(n);
     const root = i => { while (of[i] !== i) { of[i] = of[of[i]]; i = of[i]; } return i; };
-    let apart = 1, away = 0, awayMean = 0, moments = 0, out = 0, below = 0, alone = 0, close = 1e9, bank = 0;
-    for (let t = 0; t < S.L; t += n > 400 ? 1 : 0.25) {
+    /* a loose flock: its breaks, and after each the time it takes to fly its own length (two half-lengths, the measure
+       of time here: S.lagT) for the two parts to be one body again; a body is three birds that go by each other, or
+       one bird in twenty-five of a large flock; and a third body beside the two parts is five birds or more (up to
+       four birds by themselves are stragglers, here as anywhere) */
+    const loose = S.loose > 0, cuts = S.cuts, big = Math.max(3, 0.04 * n), part = Math.max(5, 0.04 * n), settle = 2 * S.lagT, back = cuts.map(() => -1), w = loose ? free : one, every = n > 400 ? 1 : 0.25;
+    let apart = 1, away = 0, awayMean = 0, moments = 0, out = 0, below = 0, alone = 0, close = 1e9, bank = 0, bodies = 0, strays = 0, two = false, way = 1, ease = 0, steps = 0, three = 0, threes = 0;
+    for (let t = 0; t < S.L; t += every) {
       Sky.flockAt(S, t, P);
-      const pol = [0, 0, 0]; let outside = 0;
-      for (let i = 0; i < n; i++) { of[i] = i; size[i] = 0; near[i] = 1e30; }
+      const open = cuts.some(c => t > c.from && t < c.to + settle), pol = [0, 0, 0], link = S.reach * S.reach; let outside = 0;
       for (let i = 0; i < n; i++) {
-        const q = i * 7, v = Math.hypot(P[q + 3], P[q + 4], P[q + 5]); pol[0] += P[q + 3] / v / n; pol[1] += P[q + 4] / v / n; pol[2] += P[q + 5] / v / n; bank = Math.max(bank, Math.abs(P[q + 6]) * 180 / Math.PI);
+        const q = i * 7, v = Math.hypot(P[q + 3], P[q + 4], P[q + 5]);
+        of[i] = i; size[i] = 0; near[i] = 1e30; with1[i] = 1;
+        for (let c = 0; c < 3; c++) { unit[i * 3 + c] = head[i * 3 + c] = P[q + 3 + c] / v; pol[c] += P[q + 3 + c] / v / n; }
+      }
+      for (let i = 0; i < n; i++) {
+        const q = i * 7; bank = Math.max(bank, Math.abs(P[q + 6]) * 180 / Math.PI);
         const depth = S.dome ? P[q + 2] : P[q + 1], k = S.far / depth, sx = P[q] * k, sy = (S.dome ? P[q + 1] : P[q + 2]) * k;
         if ((S.dome ? S.A / 2 - Math.hypot(sx, sy) : Math.min(S.A / 2 - Math.abs(sx), S.B - sy)) < 0) outside++;
         if (!S.dome && sy < 0) below++;
-        /* the birds a bird goes by are the ones within S.near of it: two that near belong to one body */
+        /* the birds a bird goes by are the ones within reach of it (S.near, and up to a quarter more while a loose
+           flock is given more room: S.reach): two that near belong to one body */
         for (let j = i + 1; j < n; j++) {
           const r = j * 7, dx = P[r] - P[q], dy = P[r + 1] - P[q + 1], dz = P[r + 2] - P[q + 2], d2 = dx * dx + dy * dy + dz * dz;
           if (d2 < near[i]) near[i] = d2; if (d2 < near[j]) near[j] = d2;
-          if (d2 < link) { const a = root(i), b = root(j); if (a !== b) of[a] = b; }
+          if (d2 < link) {
+            const a = root(i), b = root(j); if (a !== b) of[a] = b;
+            with1[i]++; with1[j]++;
+            for (let c = 0; c < 3; c++) { head[i * 3 + c] += unit[j * 3 + c]; head[j * 3 + c] += unit[i * 3 + c]; }
+          }
         }
       }
-      let body = 0;
-      for (let i = 0; i < n; i++) { const r = root(i); if (++size[r] > body) body = size[r]; if (n > 1) { const d = Math.sqrt(near[i]) / span; alone = Math.max(alone, d); close = Math.min(close, d); } }
-      away = Math.max(away, 1 - body / n); awayMean += 1 - body / n; moments++;
-      apart = Math.min(apart, Math.hypot(pol[0], pol[1], pol[2])); out = Math.max(out, outside);
+      /* the birds near a bird fly its way: how long the sum of their headings and its own is, against their number
+         (1 = all the same way), on average over the flock. A long stream bends through a turn, so its head and its
+         tail fly different ways and are meant to; a flock that mills has birds side by side that do. */
+      let body = 0, second = 0, count = 0, parts = 0, alike = 0;
+      for (let i = 0; i < n; i++) {
+        size[root(i)]++; alike += Math.hypot(head[i * 3], head[i * 3 + 1], head[i * 3 + 2]) / with1[i] / n;
+        if (n > 1) { const d = Math.sqrt(near[i]) / span; alone = Math.max(alone, d); close = Math.min(close, d); }
+      }
+      way = Math.min(way, alike);
+      for (let i = 0; i < n; i++) if (size[i]) {
+        if (size[i] > body) { second = body; body = size[i]; } else if (size[i] > second) second = size[i];
+        if (size[i] >= big) count++;
+        if (size[i] >= part) parts++;
+      }
+      if (second < big) second = 0;
+      count = Math.min(count, 2) + Math.max(0, parts - 2);                                               // the two largest, and what else is a body by itself
+      bodies = Math.max(bodies, count); out = Math.max(out, outside);
+      three = count > 2 ? three + every : 0; threes = Math.max(threes, three / S.lagT);                   // more than two bodies: for how long on end
+      if (open) { strays = Math.max(strays, n - body - second); if (second) two = true; }                // in a break: the birds that are in neither part
+      else { away = Math.max(away, 1 - body / n); awayMean += 1 - body / n; moments++; apart = Math.min(apart, Math.hypot(pol[0], pol[1], pol[2])); }
+      cuts.forEach((c, i) => { if (back[i] < 0 && t >= c.to && (i + 1 >= cuts.length || t < cuts[i + 1].from) && n - body <= Math.max(1.5, 0.02 * n)) back[i] = (t - c.to) / S.lagT; });
+      if (loose) { ease += S.eased; steps++; }
     }
-    awayMean /= moments;
-    if (away === 0) whole++; else if (away <= 0.05) nearly++;
+    awayMean /= Math.max(1, moments);
+    w.n++; if (away === 0) w.whole++; else if (away <= 0.05) w.nearly++;
     /* not as it should be: the flock in two, which is more than a quarter of the birds and more than four of them
        away from the body at some moment (up to four are stragglers, and a flock of eight has no smaller part), or
        one bird in thirty away over the whole round; a bird alone, three half-widths of the flock from any other; a
-       flock that mills, its birds flying every way; a bird outside the frame or under the horizon */
-    const lone = alone * span / S.wide, flag = (away > 0.25 && away * n > 4.5) || awayMean > 0.033 || lone > 3 || apart < 0.5 || out > 0 || below > 0;
-    if (flag) { flagged++; console.log('    ' + JSON.stringify(o) + ': away from the body ' + fix(100 * away, 0) + ' % of the birds at the worst moment, ' + fix(100 * awayMean, 1) + ' % over the round; flying the same way ' + fix(apart) + ' (1 = all of them); most outside the frame at once ' + out + ', below the horizon ' + below + ', farthest from its nearest ' + fix(alone, 1) + ' wingspans (' + fix(lone, 1) + ' half-widths of the flock)'); }
-    if (away > worst.away) worst.who = o;
-    worst.apart = Math.min(worst.apart, apart); worst.away = Math.max(worst.away, away); worst.awayMean = Math.max(worst.awayMean, awayMean); worst.out = Math.max(worst.out, out); worst.below = Math.max(worst.below, below); worst.alone = Math.max(worst.alone, alone); worst.lone = Math.max(worst.lone, lone); worst.close = Math.min(worst.close, close); worst.bank = Math.max(worst.bank, bank);
+       flock that mills, its birds flying every way; a bird outside the frame or under the horizon. A loose flock is
+       held to that outside its breaks (and from the time it flies its own length after each); and to two bodies (a
+       third, of five birds or more, for no longer on end than it flies its own length, and never a fourth), to no
+       more than a tenth of its birds, if that is over four, in neither part of a break, to being one body again before its next break or the
+       end of its round, and to birds that are near each other flying the same way (a long stream bends through a
+       turn, so its head and its tail do not, and are not meant to). */
+    const lone = alone * span / S.wide, never = back.filter(v => v < 0).length;
+    const flag = (away > 0.25 && away * n > 4.5) || awayMean > 0.033 || lone > 3 || out > 0 || below > 0 ||
+      (loose ? bodies > 3 || threes > 2 || (strays > 4.5 && strays > 0.1 * n) || never > 0 || way < 0.6 : apart < 0.5);
+    if (flag) {
+      w.flagged++; console.log('    ' + JSON.stringify(o) + ': away from the body ' + fix(100 * away, 0) + ' % of the birds at the worst moment' + (loose ? ' outside its breaks' : '') + ', ' + fix(100 * awayMean, 1) + ' % over the round; flying the same way ' + fix(loose ? way : apart) + ' (1 = all of them' + (loose ? ', a bird and the birds near it' : '') + '); most outside the frame at once ' + out + ', below the horizon ' + below + ', farthest from its nearest ' + fix(alone, 1) + ' wingspans (' + fix(lone, 1) + ' half-widths of the flock)' +
+        (loose ? '; ' + bodies + ' bodies at the most (more than two for ' + fix(threes, 1) + ' half-lengths of flight on end), ' + strays + ' birds in neither part of a break, ' + never + ' of ' + cuts.length + ' breaks not closed' : ''));
+    }
+    if (away > w.away) w.who = o;
+    w.apart = Math.min(w.apart, apart); w.away = Math.max(w.away, away); w.awayMean = Math.max(w.awayMean, awayMean); w.out = Math.max(w.out, out); w.below = Math.max(w.below, below); w.alone = Math.max(w.alone, alone); w.lone = Math.max(w.lone, lone); w.close = Math.min(w.close, close); w.bank = Math.max(w.bank, bank);
+    if (loose) {
+      free.bodies = Math.max(free.bodies, bodies); free.threes = Math.max(free.threes, threes); free.way = Math.min(free.way, way); if (strays > free.strays) { free.strays = strays; free.strayOf = n; }
+      if (cuts.length) { free.cut++; free.cuts += cuts.length; if (two) free.two++; back.forEach(v => free.back.push(v < 0 ? 1e9 : v)); }
+      ease /= Math.max(1, steps); if (ease >= 0.9) free.all++; else if (ease >= 0.1) free.some++; else free.none++;
+    }
   }
-  say(!flagged, cases.length + ' flocks of ' + (thorough ? 8 : 12) + ' to 2,000 birds over their whole rounds (' + fix((Date.now() - t0) / 1000, 1) + ' s): ' + (flagged ? flagged + ' NOT AS THEY SHOULD BE, listed above. ' : '') + 'in ' + whole + ' of them no bird is away from the body at any moment, in ' + nearly + ' more never over a twentieth of the birds; in the worst flock ' + (worst.who ? '(' + JSON.stringify(worst.who) + ') ' : '') + fix(100 * worst.away, 0) + ' % of the birds are away from the body at its worst moment and ' + fix(100 * worst.awayMean, 1) +
-    ' % over its round; at the worst moment of the worst flock they fly the same way to ' + fix(worst.apart) + ' (1 = all of them: a body in a turn bends, so its head and tail do not), ' + worst.out + ' birds are outside the frame and ' + worst.below + ' below the horizon, a bird is ' + fix(worst.alone, 1) +
-    ' wingspans from its nearest (and ' + fix(worst.lone, 1) + ' half-widths of its flock, in the worst flock by that measure), two come within ' + fix(worst.close) + ', and the steepest bank is ' + fix(worst.bank, 0) + ' degrees');
+  const took = fix((Date.now() - t0) / 1000, 1), size = thorough ? 8 : 12;
+  const told = (w, where) => 'in ' + w.whole + ' of them no bird is away from the body at any moment' + where + ', in ' + w.nearly + ' more never over a twentieth of the birds; in the worst flock ' + (w.who ? '(' + JSON.stringify(w.who) + ') ' : '') + fix(100 * w.away, 0) + ' % of the birds are away from the body at its worst moment and ' + fix(100 * w.awayMean, 1) + ' % over its round';
+  const rest = w => w.out + ' birds are outside the frame and ' + w.below + ' below the horizon, a bird is ' + fix(w.alone, 1) + ' wingspans from its nearest (and ' + fix(w.lone, 1) + ' half-widths of its flock, in the worst flock by that measure), two come within ' + fix(w.close) + ', and the steepest bank is ' + fix(w.bank, 0) + ' degrees';
+  if (one.n) say(!one.flagged, one.n + ' flocks that are not loose, of ' + size + ' to 2,000 birds, over their whole rounds: ' + (one.flagged ? one.flagged + ' NOT AS THEY SHOULD BE, listed above. ' : '') + told(one, '') +
+    '; at the worst moment of the worst flock they fly the same way to ' + fix(one.apart) + ' (1 = all of them: a body in a turn bends, so its head and tail do not), ' + rest(one));
+  if (free.n) {
+    free.back.sort((a, b) => a - b);
+    const at = f => free.back.length ? fix(free.back[Math.min(free.back.length - 1, Math.floor(f * free.back.length))], 1) : '-';
+    say(!free.flagged, free.n + ' loose flocks, of ' + size + ' to 2,000 birds, over their whole rounds: ' + (free.flagged ? free.flagged + ' NOT AS THEY SHOULD BE, listed above. ' : '') + free.cut + ' of them break, ' + free.cuts + ' times in all, and ' + free.two + ' of those are seen in two bodies (a small flock parts by less: a waist, not a gap); never more than ' + free.bodies +
+      ' bodies' + (free.bodies > 2 ? ' (more than two for ' + fix(free.threes, 1) + ' half-lengths of flight on end at the longest)' : '') + ', and at the most ' + free.strays + ' birds of ' + free.strayOf + ' in neither part; one body again ' + at(0.5) + ' half-lengths of flight after the break is over for half the breaks (a half-length: the time a flock takes to fly half its own length, about a second), ' + at(0.9) + ' for nine in ten, ' + at(0.999) + ' at the latest. Outside the breaks: ' + told(free, '') +
+      '; a bird and the birds near it fly the same way to ' + fix(free.way) + ' at the least, on average over a flock at its worst moment (1 = all of them), ' + rest(free) + '. Let be as loose as asked over the round: ' + free.all + ' flocks (nine tenths of it or more), ' + free.some + ' in part, ' + free.none + ' hardly at all (under a tenth: the track presses them too hard)');
+  }
+  console.log('  (' + took + ' s)');
 }
 
 /* ---------- cost ---------- */
 function checkCost() {
-  console.log('What it costs (this machine, this Node)');
+  console.log('What it costs (this machine, this Node; looseness ' + (CHAOS !== null ? CHAOS : 0.5) + ')');
   const ms = f => { const t0 = process.hrtime.bigint(); f(); return Number(process.hrtime.bigint() - t0) / 1e6; };
   [40, 150, 800, 2000].forEach(birds => {
     let Sky = fresh();
-    const first = ms(() => birdsAt(Sky, { birds }, 0)), S = flockOf(Sky, { birds }), lead = S.steps;
-    const run = ms(() => { for (let i = 1; i <= 600; i++) birdsAt(Sky, { birds }, i / 30); }) / 600;
+    const o = loose({ birds }), first = ms(() => birdsAt(Sky, o, 0)), S = flockOf(Sky, o), lead = S.steps;
+    const run = ms(() => { for (let i = 1; i <= 600; i++) birdsAt(Sky, o, i / 30); }) / 600;
     Sky = fresh();                                                              // and with nothing known: the end of the round, which is the worst there is
-    const worst = ms(() => birdsAt(Sky, { birds }, S.L - 0.01)), steps = flockOf(Sky, { birds }).steps;
+    const worst = ms(() => birdsAt(Sky, o, S.L - 0.01)), steps = flockOf(Sky, o).steps;
     console.log('  ' + String(birds).padStart(4) + ' birds: the first moment ' + fix(first, 0) + ' ms (the flock is made and flies ' + lead + ' steps of lead-in); the last moment of a round with nothing known, the worst there is, ' + fix(worst, 0) +
       ' ms (' + steps + ' steps, ' + fix(1000 * worst / steps, 1) + ' microseconds each); a picture that follows the last one, a thirtieth of a second on, ' + fix(run, 3) + ' ms');
   });
@@ -231,7 +309,7 @@ function checkCost() {
 /* ---------- engine ---------- */
 function digest(Sky) {
   const out = [];
-  [[{}, 'post'], [{ view: { mode: 'dome' } }, 'square'], [{ loop: 8 }, 'story'], [{ birds: 800, activity: 1, loop: 30 }, 'post']].forEach(c => {
+  [[{}, 'post'], [{ view: { mode: 'dome' }, chaos: 1 }, 'square'], [{ loop: 8 }, 'story'], [{ birds: 800, activity: 1, loop: 30 }, 'post'], [{ birds: 150, chaos: 0 }, 'post'], [{ birds: 800, activity: 0.6, loop: 30, chaos: 1 }, 'post']].forEach(c => {
     const sz = SIZES[c[1]], sc = sceneOf(c[0]), U = Sky.frame(sc, sz[0], sz[1], 0), S = Sky.flockOf(U, Sky.flockFrame(U)), P = new Float64Array(S.n * 7);
     [0, 13.37, 61.5, S.L - 0.5].forEach(t => { Sky.flockAt(S, t, P); let h = 0x811c9dc5; const bytes = new Uint8Array(P.buffer); for (let i = 0; i < bytes.length; i++) { h ^= bytes[i]; h = Math.imul(h, 16777619); } out.push((h >>> 0).toString(16)); });
   });
@@ -250,7 +328,7 @@ function checkEngine() {
   /* the bundle as this Node runs it, to tell a stale build from a real difference */
   const vm = require('vm'), box = { atob: atob }; box.self = box; vm.createContext(box); vm.runInContext(fs.readFileSync(path.join(ROOT, 'dist', 'tba-sky.js'), 'utf8'), box);
   const built = digest(box.TBASky);
-  say(there === here, 'V8 (this Node) and JavaScriptCore give ' + (there === here ? 'the same flock, bit for bit, at 16 moments of four flocks (40 birds, and 800)' : 'DIFFERENT flocks:\n      here  ' + here + '\n      there ' + there));
+  say(there === here, 'V8 (this Node) and JavaScriptCore give ' + (there === here ? 'the same flock, bit for bit, at 24 moments of six flocks (40 to 800 birds, loose and not)' : 'DIFFERENT flocks:\n      here  ' + here + '\n      there ' + there));
   if (built !== here) say(false, 'dist/tba-sky.js is not built from this source: run node tools/build.cjs');
 }
 

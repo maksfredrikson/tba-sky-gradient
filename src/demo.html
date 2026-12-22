@@ -202,6 +202,7 @@ input[type="range"]:not(.scrub)::-moz-range-thumb { width: 14px; height: 14px; b
       <div class="row"><label for="birds">How many</label><input id="birds" type="range" min="0" max="13" step="1"><span class="val" id="birds-v"></span></div>
       <div class="row"><label for="birdSize">How near</label><input id="birdSize" type="range" min="0.5" max="3" step="0.05"><span class="val" id="birdSize-v"></span></div>
       <div class="row"><label for="birdActivity">How lively</label><input id="birdActivity" type="range" min="0" max="1" step="0.01"><span class="val" id="birdActivity-v"></span></div>
+      <div class="row"><label for="birdChaos">How chaotic</label><input id="birdChaos" type="range" min="0" max="1" step="0.01"><span class="val" id="birdChaos-v"></span></div>
       <p class="note" id="birds-note"></p>
     </section>
 
@@ -273,7 +274,7 @@ input[type="range"]:not(.scrub)::-moz-range-thumb { width: 14px; height: 14px; b
   var state = {
     hour: 17.5, latitude: 40, dayOfYear: 80,
     playing: !reduce, loop: 'day', seconds: 60, linger: true,
-    flock: { on: false, birds: 600, birdSize: 1, birdActivity: 0.4 },
+    flock: { on: false, birds: 600, birdSize: 1, birdActivity: 0.4, birdChaos: 0.5 },
     size: 'phone', lookName: 'tba', facing: 'W', transparent: true,
     look: Sky.merge(Sky.LOOK, Sky.LOOKS.tba),
     view: { mode: 'window', heading: 0, compass: 270, span: 40, top: 90, horizon: 1, curve: 1.5 }
@@ -292,7 +293,7 @@ input[type="range"]:not(.scrub)::-moz-range-thumb { width: 14px; height: 14px; b
   var flying = false, flockTime = 0, flockNote = null, flockClock = Sky.flockClock();
   function flockIntoLook() {
     var f = state.flock;
-    state.look.birds = f.on ? f.birds : 0; state.look.birdSize = f.on ? f.birdSize : Sky.LOOK.birdSize; state.look.birdActivity = f.on ? f.birdActivity : Sky.LOOK.birdActivity;
+    state.look.birds = f.on ? f.birds : 0; state.look.birdSize = f.on ? f.birdSize : Sky.LOOK.birdSize; state.look.birdActivity = f.on ? f.birdActivity : Sky.LOOK.birdActivity; state.look.birdChaos = f.on ? f.birdChaos : Sky.LOOK.birdChaos;
   }
   function flockSeen(U) {
     var text = !state.flock.on ? 'Off until the box is ticked, or a slider here is moved. A far flock, dark against the sky\u2019s own light.'
@@ -424,7 +425,7 @@ input[type="range"]:not(.scrub)::-moz-range-thumb { width: 14px; height: 14px; b
   var FLOCK_SIZES = [5, 10, 20, 40, 60, 100, 150, 250, 400, 600, 800, 1200, 1600, 2000];
   function flockStop(n) { var best = 0, i; for (i = 1; i < FLOCK_SIZES.length; i++) if (Math.abs(FLOCK_SIZES[i] - n) < Math.abs(FLOCK_SIZES[best] - n)) best = i; return best; }
   SLIDERS.push(['birds', function () { return flockStop(state.flock.birds); }, function (v) { state.flock.birds = FLOCK_SIZES[v]; state.flock.on = true; }, function () { return String(state.flock.birds); }]);
-  [['birdSize', function (v) { return v.toFixed(2) + ' \u00d7'; }], ['birdActivity', function (v) { return v.toFixed(2); }]].forEach(function (b) {
+  [['birdSize', function (v) { return v.toFixed(2) + ' \u00d7'; }], ['birdActivity', function (v) { return v.toFixed(2); }], ['birdChaos', function (v) { return v.toFixed(2); }]].forEach(function (b) {
     SLIDERS.push([b[0], function () { return state.flock[b[0]]; }, function (v) { state.flock[b[0]] = v; state.flock.on = true; }, b[1]]);
   });
   ['exposure', 'saturation', 'teal', 'glow', 'duskContrast', 'dayContrast', 'nightKey', 'stars', 'twinkle', 'starSize', 'grain'].forEach(function (key) {

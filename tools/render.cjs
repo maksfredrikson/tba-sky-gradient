@@ -23,6 +23,7 @@
    A flock of birds
      --birds 600                   how many, up to 2,000: 0 = none (the default). A few dozen read as birds, hundreds as one body
      --bird-size 1  --bird-activity 0.4  --bird-seed 1      how near they are, how lively, which flock
+     --bird-chaos 0.5              how loose the flock is: 0 = one body that only bends and rolls, 1 = it draws out, thins and breaks in two the most
      --time 12  --loop 0           the moment the flock is at, in seconds, and the length of the loop that moment belongs to
                                    (0 = no loop). The same options draw the same picture again: a still at --time 3
                                    --loop 12 is the frame three seconds into a 12-second --hold video with the same
@@ -51,7 +52,7 @@ const KIT = ['post', 'square', 'story', 'wide', 'store65', 'store69'];
 const FACING = { W: [0, 270], E: [0, 90], S: [0, 180], N: [0, 0], sun: [0, null], side: [90, null], away: [180, null] };
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.bin': 'application/octet-stream', '.png': 'image/png', '.mp4': 'video/mp4' };
 /* options that set one number of the flock of birds in the look */
-const BIRDS = { birds: 'birds', 'bird-size': 'birdSize', 'bird-activity': 'birdActivity', 'bird-seed': 'birdSeed' };
+const BIRDS = { birds: 'birds', 'bird-size': 'birdSize', 'bird-activity': 'birdActivity', 'bird-chaos': 'birdChaos', 'bird-seed': 'birdSeed' };
 
 function parse(argv) {
   const o = { _: [] };
@@ -203,6 +204,9 @@ const CHECK = `(function () {
     { hour: 6.6, time: 200, look: Sky.merge(Sky.LOOKS.measured, { birds: 30, birdSize: 4, birdActivity: 0 }), view: { compass: 90 } },
     /* a large flock as it is meant to be seen, in the closing stretch of a loop */
     { hour: 18.3, time: 27, timeLoop: 30, look: Sky.merge(Sky.LOOKS.tba, { birds: 1200, birdActivity: 0.8 }), view: { compass: 270 } },
+    /* the loosest flock, broken in two, and one that is not loose at all */
+    { hour: 18.3, time: 8, timeLoop: 30, look: Sky.merge(Sky.LOOKS.tba, { birds: 800, birdActivity: 0.6, birdChaos: 1 }), view: { compass: 270 } },
+    { hour: 9.5, time: 40, look: Sky.merge(Sky.LOOKS.tba, { birds: 300, birdSize: 2, birdChaos: 0 }), view: { compass: 90 } },
     /* the stars: a full night, streaks, shimmer at some moment, the disc, a horizon inside the frame, the first stars of dusk */
     { hour: 23, time: 3.7, view: { compass: 0 } }, { hour: 2, trail: 0.05, view: { compass: 90 } }, { hour: 22, view: { mode: 'dome' } },
     { hour: 21, time: 11.2, trail: 0.01, view: { compass: 180, horizon: 0.8, top: 60 } }, { hour: 19.1, time: 0.4, view: { compass: 270 } }];
