@@ -140,7 +140,13 @@
     birdSeed: 1,                    // which flock: another whole number gives other birds on another path
     stars: 0.7,                     // how deep the night's stars go: 0 = none, 1 = everything the eye could see on a dark night
     twinkle: 0.6,                   // how much they shimmer: 0 = still, 1 = as on an ordinary clear night
-    starSize: 1                     // radius (sigma) of a faint star, in device pixels at full size; bright ones grow to twice that
+    starSize: 1,                    // radius (sigma) of a faint star, in device pixels at full size; bright ones grow to twice that
+    aurora: 0,                      // the polar lights: 0 = none (and nothing is drawn or worked out for them), 1 = a bright display
+    auroraActivity: 0.4,            // their shape: 0 = one quiet, even arc; 1 = rayed, folded bands, taller and quicker
+    auroraHeight: 0.5,              // where they stand: 0 = low over the horizon towards the pole, 1 = up to the zenith
+    auroraFringe: 0.5,              // the red above the green, and the pink under it when they are active: 0 = green only
+    auroraShift: 0,                 // which stretch of the arcs is in view: slides them along, in km (as if you walked east)
+    auroraPace: 1                   // how fast they move: 1 = as in nature, which is slow; 30 = as in a time-lapse; 0 = they stand still
   };
 
   /* Named looks. "measured" is the colour the physics gives. "tba" leans to the brand: sea-blue blues, deeper orange,
@@ -401,6 +407,7 @@
       data[o + 3] = background ? 255 : Math.round(255 * a);
     }
     if (U.stars) starsOnto(data, w, h, U.stars);
+    if (U.aurora) auroraOnto(data, w, h, U.aurora, rnd);
     return data;
   }
 
@@ -622,6 +629,323 @@
     }
   }
 
+  /* ---------- the polar lights ----------
+     A layer of light over the sky and its stars. Nothing of it exists while look.aurora is 0, which is the default.
+
+     What is modelled is where the light is, not a texture. The lights are thin curtains that hang along arcs towards
+     the pole: each stands on a line on the ground, wanders from it in slow folds, and shines between about 100 and
+     300 km up. A pixel's line of sight is followed to where it passes through each curtain; what it meets there (how
+     high up it is, how much of the curtain it passes through, how bright the curtain is at that place along its
+     length) gives the light. From that come, without being drawn: the sharp lower border and the soft top, rays that
+     run up along the Earth's field and lean together towards the magnetic zenith, folds that brighten where a curtain
+     is seen edge on, arcs that sink to the horizon at both ends, and a band that is thin far away and tall overhead.
+
+     The colours are the real ones: the green of oxygen at 557.7 nm with nitrogen's blue-violet in it, oxygen's red
+     (630 nm) above about 200 km, nitrogen's pink along the lower border of an active curtain. They go through the
+     look's grade as the sky's light does, and where the light is dim it loses colour as the sky does (look.mesopic).
+     The light is exposed like the sky's and is added to the sky under it before the tone curve, as the stars are, so
+     it fades in twilight as they do and never shows by day. The air dims and reddens it towards the horizon.
+
+     Not modelled: where and when lights really appear (the auroral oval, the solar wind, the hour of the night).
+     They are drawn wherever they are asked for, towards the pole of the scene's hemisphere.
+
+     aurora(U) -> everything a pixel needs (the shader's uniforms), or null when nothing would show.
+     auroraPixel(A, x, y, out) -> the layer at one pixel: display values 0..1 that are *screened* over the picture
+     (result = picture + (1 - picture) * value). The reference for the shader in sky-gl.js.
+     The scene's time and timeLoop move them (see SCENE); with time left at 0 they are one still picture. */
+  var AUR_KR = 100;            // look.aurora = 1: the green line in the brightest curtain, seen side on, in kilorayleigh.
+                               // 100 is a bright display (class III, "as bright as moonlit cloud"); strength counts squared
+  var KR_CD = 1.93e-4;         // cd/m2 of one kilorayleigh at 557.7 nm
+  var AUR_EASE = STAR_EASE;    // they go out in twilight at the stars' pace
+  var AUR_FASTEST = 0.45, AUR_BREATH = 0.12;   // turns a second: the quickest any wave of the lights is driven at a faster pace, and the quickest their brightness swells
+  var AUR_PEAK = 4;            // the brightest point of a display, against the main curtain seen side on (in the checks it stays under 2)
+  var AUR_CUT = 0.5 / 255;     // what that point would add to the picture at most: below this the layer is left out ...
+  var AUR_LIVE = 2 / 255;      // ... and below this it is a still picture, because no movement could be seen
+  var AUR_SHEETS = 4;          // curtains: the main arc, one beyond it, one on this side of it, and the diffuse glow
+  var AUR_SLOTS = 11;          // numbers a curtain is described by, in fours (see aurora() for the order)
+  var AUR_ROWS = 16;           // heights at which the sky under the lights is sampled
+  var AUR_PATH = 5;            // the most a curtain seen edge on gains over the same curtain seen side on
+  var AUR_ENDS = [700, 1500];  // km from the middle of an arc along it: between these it fades out
+  var AUR_MOST = 1.8;          // the light never passes this (in display units before the tone curve): bright, not white
+  var AUR_FINE = 1.6;          // detail finer than about four pixels is faded out instead of flickering (radians of phase a pixel)
+  var AUR_WARP = [0.5, 0.3];   // how unevenly the rays are spaced: they bunch and spread by these shares (together below 1)
+  var AUR_DIM = 0.6;           // how much colour dim light loses at look.mesopic = 1 ...
+  var AUR_DIM_AT = 0.06;       // ... and the light (in display units) that keeps half of it
+  var EARTH = 6371;            // km
+  var AUR_SEED = 20261220;
+  var AUR_GREEN = [0.14, 1, 0.36], AUR_RED = [1, 0.06, 0.22], AUR_PINK = [1, 0.3, 0.62];    // linear sRGB, before the grade
+  var AUR_RED_AT = 235, AUR_RED_BELOW = 32, AUR_RED_ABOVE = 75;                              // the red: its height and how it fades, km
+  var AUR_MEANDER = [780, 210, 64];      // km: the wavelengths of a curtain's folds
+  var AUR_PATCH = [1500, 520];           // km: ... of the stretches along it that are brighter or dimmer
+  var AUR_RAYS = [62, 27, 12, 5.5];      // km: ... of its rays
+  var AUR_RAY_WEIGHT = [0.6, 0.5, 0.35, 0.22];
+  var AUR_BUNCH = [330, 104];            // km: ... of the bunching of the rays
+  var AUR_FIELD = null, AUR_AIR = null;
+
+  /* what does not change: each curtain's own phases, directions and small departures from the wavelengths above */
+  function auroraField() {
+    if (AUR_FIELD) return AUR_FIELD;
+    var seed = AUR_SEED, out = [], j, i;
+    function rnd() { seed ^= seed << 13; seed ^= seed >>> 17; seed ^= seed << 5; return (seed >>> 0) / 4294967296; }
+    for (j = 0; j < AUR_SHEETS; j++) { var r = []; for (i = 0; i < 40; i++) r.push(rnd()); out.push(r); }
+    AUR_FIELD = out;
+    return out;
+  }
+  /* how much the air takes per air mass beyond the one overhead, by colour: from the table, as for the stars */
+  function auroraAir() {
+    if (AUR_AIR) return AUR_AIR;
+    var X = extinction(), i = 5, m = airmass(elevOf(i)) - 1;
+    AUR_AIR = [-Math.log(X[i * 3]) / m, -Math.log(X[i * 3 + 1]) / m, -Math.log(X[i * 3 + 2]) / m];
+    return AUR_AIR;
+  }
+  /* How far a wave has come, in turns, at `hz` turns a second. In a loop a wave that would make at least half a turn
+     makes a whole number of them; a slower one goes a little way and comes back, never faster than it would move
+     freely. Either way the loop closes, and time 0 is the same picture with and without a loop. */
+  function auroraTurn(hz, time, loop, atLeastOne, at) {
+    if (!(loop > 0)) return hz * time;
+    var n = Math.round(hz * loop), T = 2 * Math.PI;
+    if (n < 1 && atLeastOne) n = 1;
+    if (n >= 1) return n * time / loop;
+    return hz * loop / T * (Math.sin(T * (time / loop + at)) - Math.sin(T * at));
+  }
+  var auroraPx = [0, 0, 0, 1];
+  function aurora(U) {
+    var sky = U.prepared, sc = U.scene;
+    if (!sky || !sc || !(sky.look.aurora > 0)) return null;
+    var look = sky.look, strength = clamp(look.aurora, 0, 1), act = clamp(look.auroraActivity, 0, 1), hgt = clamp(look.auroraHeight, 0, 1), fringe = clamp(look.auroraFringe, 0, 1);
+    /* brightness: so many cd/m2, exposed as the night sky is; in twilight the same light is worth less */
+    var night = sky.nightCd / LOOK.nightKey, gain = strength * strength * AUR_KR * KR_CD / night * Math.pow(night / sky.cdPerUnit, AUR_EASE);
+    if (gain < 1e-8) return null;
+    var G = starFrame(U), F = auroraField(), W = U.width, H = U.height, TAU = 2 * Math.PI, j, i, k, c;
+    var time = sc.time || 0, loop = sc.timeLoop || 0;
+    /* their pace on the scene's clock. A quicker pace is a time-lapse: the slow, large shapes gain all of it; what is
+       quick already gains little, because nothing is driven past about half a turn a second, where movement turns
+       into flicker. At pace 1 every rate is its own. */
+    var pace = look.auroraPace === undefined ? 1 : clamp(look.auroraPace, 0, 200);
+    function rate(hz, most) { return hz * pace / (1 + hz * Math.max(0, pace - 1) / most); }
+    var A = { live: false, gain: gain, width: W, height: H };
+    /* the frame: the stars' own camera (a window) or the disc's map */
+    if (G.dome) {
+      A.frame = [G.cx, G.cy, G.R, G.rh];
+      A.camR = [G.cn, G.sn, 0, 0]; A.camU = [0, 0, 0, 0]; A.camF = [0, 0, 0, 0];
+    } else {
+      var sb = Math.sin(U.viewAzimuth * DEG), cb = Math.cos(U.viewAzimuth * DEG), st = Math.sin(G.top / 2 * DEG), ct = Math.cos(G.top / 2 * DEG);
+      A.frame = [G.cx, G.cy, 2 * G.S, G.hy];
+      A.camR = [cb, -sb, 0, 0]; A.camU = [-sb * st, -cb * st, ct, 0]; A.camF = [sb * ct, cb * ct, st, 0];
+    }
+    A.frame2 = [G.dome ? 90 : G.top, G.curve, sky.look.dither / 255, U.look[3]];
+    /* towards the pole, and how far the Earth's field leans from the vertical there (a dipole's, by the latitude) */
+    var lean = Math.min(0.5, 0.5 / Math.tan(Math.max(Math.abs(sc.latitude), 25) * DEG));
+    A.pole = [0, sc.latitude < 0 ? -1 : 1, lean, G.dome ? 1 : 0];
+    var air = auroraAir();
+    A.air = [air[0], air[1], air[2], sky.look.grain];
+    A.tint = [gain, fringe * (0.1 + 0.2 * act), fringe * 0.5 * smoothstep(0.35, 1, act), AUR_DIM * clamp(look.mesopic, 0, 1)];   // light; red and pink against the green; colour lost when dim
+    /* the colours, through the look's grade */
+    function graded(col) {
+      var o = [0, 0, 0, 0];
+      for (c = 0; c < 3; c++) o[c] = Math.max(0, U.grade[c][0] * col[0] + U.grade[c][1] * col[1] + U.grade[c][2] * col[2]);
+      return o;
+    }
+    A.colG = graded(AUR_GREEN); A.colR = graded(AUR_RED); A.colP = graded(AUR_PINK);
+    A.dimc = graded(sky.dimTint);
+    var dy = LUMA[0] * A.dimc[0] + LUMA[1] * A.dimc[1] + LUMA[2] * A.dimc[2];
+    for (c = 0; c < 3; c++) A.dimc[c] /= dy;
+    /* the sky under the lights, down the middle of the frame: what their light is added to */
+    A.under = new Float32Array(AUR_ROWS * 4);
+    for (k = 0; k < AUR_ROWS; k++) {
+      var t = k / (AUR_ROWS - 1);
+      if (G.dome) { var rho = G.R * G.rh * (1 - t); shade(U, clamp(G.cx - U.sun[3] * rho, 0.5, W - 0.5), clamp(G.cy + U.sun[2] * rho, 0.5, H - 0.5), auroraPx); }
+      else shade(U, W / 2, clamp(G.hy * (1 - t), 0.5, H - 0.5), auroraPx);
+      for (c = 0; c < 3; c++) A.under[k * 4 + c] = toLinear(auroraPx[c]);
+    }
+    /* could any of it be seen? What the brightest point would add over the sky as it is now: by day and through
+       most of twilight that is nothing, and then there is no layer at all */
+    var seen = 0;
+    for (k = 0; k < AUR_ROWS * 4; k++) if (k % 4 < 3) {
+      c = k % 4;
+      var u0 = A.under[k], peak = 1 - Math.exp(-Math.min(AUR_MOST, gain * AUR_PEAK) * (A.colG[c] + A.tint[1] * A.colR[c] + A.tint[2] * A.colP[c]));
+      seen = Math.max(seen, toDisplay(u0 + (1 - u0) * peak) - toDisplay(u0));
+    }
+    if (seen < AUR_CUT) return null;
+    A.seen = seen;                                        // the most they could add to the picture, of full scale
+    A.live = seen >= AUR_LIVE && pace > 0;
+    /* the curtains. Y: how far off the arc passes, km. w: how thick the curtain is. Then how bright, the height of
+       its brightest part, how fast it fades below and above that, how strong its rays are, how much red it has. */
+    var Y0 = 900 * Math.pow(0.11, hgt), quick = 0.5 + act;
+    var defs = [
+      { Y: Y0, w: 2, bright: 1, at: 105 - 5 * act, below: 2.6, above: 20 + 10 * act, rays: 1, red: 1 },
+      { Y: Y0 * 1.5 + 70, w: 2, bright: 0.35 * smoothstep(0.55, 0.95, act), at: 106, below: 3, above: 18 + 8 * act, rays: 0.8, red: 0.9 },        // beyond: lower in the sky
+      { Y: Math.max(55, Y0 * 0.62), w: 3, bright: 0.55 * smoothstep(0.25, 0.7, act), at: 108, below: 4, above: 26 + 12 * act, rays: 1.25, red: 1.3 },  // on this side: higher
+      { Y: Y0 * 0.82, w: 55, bright: 0.16, at: 112, below: 9, above: 36, rays: 0, red: 1.2 }
+    ];
+    var shift = (look.auroraShift || 0) / TAU;
+    function phase(turns, perKm) { var p = turns + perKm * shift; return TAU * (p - Math.floor(p)); }      // 0..2 pi, however long the clock has run
+    var S = A.sheets = new Float32Array(AUR_SHEETS * AUR_SLOTS * 4);
+    for (j = 0; j < AUR_SHEETS; j++) {
+      var d = defs[j], r = F[j], o = j * AUR_SLOTS * 4, fold = Math.min(1, d.Y / 250), g2 = d.rays * (0.12 + 0.75 * act), sum = 0;
+      var breath = 1 + 0.12 * Math.sin(phase(r[1] + auroraTurn(rate(1 / (13 + 18 * r[0]), AUR_BREATH), time, loop, true, 0), 0));
+      /* 0: where, how thick, how bright, the height of the brightest part
+         1: how fast it fades below and above; how uneven it is along its length; how strong the rays are
+         2: how much taller a bright ray is; how much lower it reaches, km; the red; how much redder a tall ray is */
+      S.set([d.Y, d.w, d.bright * breath, d.at, d.below, d.above, 0.3 + 0.4 * act, g2, 0.3 * d.rays * (0.4 + act), d.rays * (0.6 + 1.6 * act), d.red, 0.35 * d.rays * (0.3 + act)], o);
+      /* 3..5: the folds: how far, how often (radians a km), where they are now */
+      var amps = [30 + 50 * act, 6 + 34 * act, 0.5 + 9 * act], speeds = [0.03, 0.12, 0.3];
+      for (i = 0; i < 3; i++) {
+        var L = AUR_MEANDER[i] * (0.8 + 0.45 * r[2 + i]), way = r[5 + i] < 0.5 ? -1 : 1;
+        S[o + 12 + i] = d.rays > 0 || i === 0 ? amps[i] * fold : 0;
+        S[o + 16 + i] = TAU / L;
+        S[o + 20 + i] = phase(r[8 + i] + way * auroraTurn(rate(speeds[i] * quick / L, AUR_FASTEST), time, loop, false, r[24 + i]), TAU / L);
+      }
+      S[o + 19] = d.w < 20 ? 1 : 0;                         // the pink border belongs to a thin curtain only
+      /* 6: the brighter and dimmer stretches: how often, where */
+      for (i = 0; i < 2; i++) {
+        var Lp = AUR_PATCH[i] * (0.8 + 0.45 * r[11 + i]);
+        S[o + 24 + i] = TAU / Lp;
+        S[o + 26 + i] = phase(r[13 + i] + (i ? -1 : 1) * auroraTurn(rate(0.08 * quick / Lp, AUR_FASTEST), time, loop, false, r[27 + i]), TAU / Lp);
+      }
+      /* 7..9: the rays: how often, where, how strong each scale is */
+      var rayWay = r[15] < 0.5 ? -1 : 1, raySpeeds = [0.25, 0.45, 0.8, 1.3];
+      for (i = 0; i < 4; i++) {
+        var Lr = AUR_RAYS[i] * (0.85 + 0.3 * r[16 + i]);
+        S[o + 28 + i] = TAU / Lr;
+        S[o + 32 + i] = phase(r[20 + i] + (i === 1 ? -rayWay : rayWay) * auroraTurn(rate(raySpeeds[i] * quick / Lr, AUR_FASTEST), time, loop, i === 3, r[29 + i]), TAU / Lr);
+        S[o + 36 + i] = AUR_RAY_WEIGHT[i];
+        sum += AUR_RAY_WEIGHT[i] * AUR_RAY_WEIGHT[i];
+      }
+      S[o + 15] = Math.exp(-g2 * g2 * sum / 4);             // keeps a rayed curtain as bright on average as an even one
+      /* 10: where the rays bunch: how often, where */
+      for (i = 0; i < 2; i++) {
+        var Lb = AUR_BUNCH[i] * (0.8 + 0.45 * r[33 + i]);
+        S[o + 40 + i] = TAU / Lb;
+        S[o + 42 + i] = phase(r[35 + i] + (i ? 1 : -1) * auroraTurn(rate(0.1 * quick / Lb, AUR_FASTEST), time, loop, false, r[37 + i]), TAU / Lb);
+      }
+    }
+    return A;
+  }
+
+  /* where a pixel looks, as the slope of its line of sight (east and north per unit of height), measured from the
+     magnetic zenith instead of the zenith: in that measure a curtain that hangs along the field stands upright.
+     o = [east, north, the frame's own height for the pixel (0 at the horizon line, 1 at the top), how far it looks up].
+     false: the pixel does not look at the sky. */
+  function auroraLook(A, x, y, o) {
+    var dE, dN, dZ, t;
+    if (A.pole[3] < 0.5) {
+      var p = (x - A.frame[0]) / A.frame[2], q = (A.frame[1] - y) / A.frame[2], k = 2 / (1 + p * p + q * q), a = k * p, b = k * q, c = k - 1;
+      dE = a * A.camR[0] + b * A.camU[0] + c * A.camF[0]; dN = a * A.camR[1] + b * A.camU[1] + c * A.camF[1]; dZ = a * A.camR[2] + b * A.camU[2] + c * A.camF[2];
+      t = (A.frame[3] - y) / A.frame[3];
+    } else {
+      var px = (x - A.frame[0]) / A.frame[2], py = (y - A.frame[1]) / A.frame[2], rho = Math.max(Math.sqrt(px * px + py * py), 1e-6);
+      t = 1 - rho / A.frame[3];
+      var el = 1.5707963 * Math.pow(Math.max(t, 0), A.frame2[1]), ce = Math.cos(el), ux = px / rho, uy = -py / rho;
+      dE = ce * (A.camR[0] * ux + A.camR[1] * uy); dN = ce * (A.camR[0] * uy - A.camR[1] * ux); dZ = Math.sin(el);
+    }
+    o[2] = t; o[3] = dZ;
+    if (dZ < 0.001 || t <= 0) return false;
+    o[0] = dE / dZ + A.pole[2] * A.pole[0]; o[1] = dN / dZ + A.pole[2] * A.pole[1];
+    return true;
+  }
+  function auroraShape(z, below, above) {                  // 1 at z = 0, fading at its own pace to either side
+    var q = above / below;
+    return (1 + q) / (Math.exp(Math.min(-z / below, 60)) + q * Math.exp(Math.min(z / above, 60)));
+  }
+  var aurV = [0, 0, 0, 0], aurVx = [0, 0, 0, 0], aurVy = [0, 0, 0, 0];
+  function auroraPixel(A, x, y, out) {
+    out[0] = 0; out[1] = 0; out[2] = 0; out[3] = 0;
+    if (!auroraLook(A, x, y, aurV)) return out;
+    var nx = A.pole[0], ny = A.pole[1], vx = aurV[0], vy = aurV[1], t = aurV[2], vv = Math.sqrt(vx * vx + vy * vy), vn = vx * nx + vy * ny;
+    if (vn <= 0.03 * vv) return out;                                 // looking along the arcs, past their ends, or away from the pole
+    var cosA = vn / vv, tanA = (vx * ny - vy * nx) / vn, far = smoothstep(0.001, 0.03, aurV[3]), S = A.sheets, j, i, c;
+    /* how far along a curtain one pixel reaches: detail finer than that is faded out */
+    var tx = tanA, ty = tanA;
+    if (auroraLook(A, x + 1, y, aurVx)) { var nX = aurVx[0] * nx + aurVx[1] * ny; if (nX > 0) tx = (aurVx[0] * ny - aurVx[1] * nx) / nX; }
+    if (auroraLook(A, x, y + 1, aurVy)) { var nY = aurVy[0] * nx + aurVy[1] * ny; if (nY > 0) ty = (aurVy[0] * ny - aurVy[1] * nx) / nY; }
+    var dT = Math.sqrt((tx - tanA) * (tx - tanA) + (ty - tanA) * (ty - tanA)) / AUR_FINE, even = 1 / (1 + tanA * tanA / 6.25), green = 0, red = 0, pink = 0;
+    for (j = 0; j < AUR_SHEETS; j++) {
+      var o = j * AUR_SLOTS * 4, Y = S[o], bright = S[o + 2];
+      if (bright <= 0) continue;
+      /* the folds: how far the curtain has wandered here, and how steeply. Towards its far ends a curtain is seen
+         along its length, fold behind fold: there they merge into an even band, so they are let go */
+      var u = Y * tanA, du = Y * dT, M = 0, Mu = 0, f, ph;
+      if (Math.abs(u) >= AUR_ENDS[1]) continue;                      // past the end of the arc
+      for (i = 0; i < 3; i++) {
+        f = S[o + 16 + i] * du; f = S[o + 12 + i] * even * Math.exp(-f * f); ph = S[o + 16 + i] * u + S[o + 20 + i];
+        M += f * Math.sin(ph); Mu += f * S[o + 16 + i] * Math.cos(ph);
+      }
+      var s = (Y + M) / cosA, psi = s / EARTH, sp = Math.sin(psi), cp = Math.cos(psi), q = cp - sp / vv;
+      if (q <= 0.9) continue;                                        // the line of sight is some 700 km up before it gets there
+      var h = EARTH * (1 / q - 1);
+      if (h >= 700) continue;                                        // above the lights: they thin out from 450 km
+      var cg = tanA + Mu * (Y / (Y + M)) * (1 + tanA * tanA), edge = Math.sqrt(1 + cg * cg);      // 1 / sine of the angle the sight line crosses the curtain at
+      var path = Math.sqrt(1 + vv * vv) * edge / (vv * q);
+      path = path / (1 + path / AUR_PATH);
+      var spread = S[o + 1] * edge * (cp + vv * sp) / (vv * q);       // km of height the sight line passes through inside the curtain
+      var below = Math.sqrt(S[o + 4] * S[o + 4] + spread * spread), z = h - S[o + 3];
+      if (z < -14 * below) continue;                                 // under the curtain
+      /* along the curtain: brighter and dimmer stretches ... */
+      f = S[o + 24] * du; var n1 = Math.exp(-f * f) * Math.sin(S[o + 24] * u + S[o + 26]);
+      f = S[o + 25] * du; n1 += 0.6 * Math.exp(-f * f) * Math.sin(S[o + 25] * u + S[o + 27]);
+      /* ... and the rays, which bunch and spread along it */
+      var n2 = 0, nt = 0, rayed = 0;
+      if (S[o + 7] > 0) {
+        var b1 = S[o + 40] * u + S[o + 42], b2 = S[o + 41] * u + S[o + 43];
+        var uw = u + AUR_WARP[0] / S[o + 40] * Math.sin(b1) + AUR_WARP[1] / S[o + 41] * Math.sin(b2), dw = du * (1 + AUR_WARP[0] * Math.cos(b1) + AUR_WARP[1] * Math.cos(b2));
+        for (i = 0; i < 4; i++) {
+          f = S[o + 28 + i] * dw; f = S[o + 36 + i] * Math.exp(-f * f) * Math.sin(S[o + 28 + i] * uw + S[o + 32 + i]);
+          n2 += f; if (i < 2) nt += f;
+        }
+        /* a curtain is rayed where it is bright and even where it is dim, and its rays show above the border, which stays even */
+        rayed = S[o + 7] * clamp(0.7 + 0.5 * n1, 0.2, 1.5) * (0.3 + 0.7 * smoothstep(0, 1.5 * S[o + 5], z));
+      }
+      var E = bright * path * Math.exp(S[o + 6] * n1 + rayed * n2) * S[o + 15] * (1 - smoothstep(AUR_ENDS[0], AUR_ENDS[1], Math.abs(u))) * (1 - smoothstep(450, 700, h));
+      z += S[o + 9] * nt;                                            // a bright ray reaches lower ...
+      var above = Math.sqrt(S[o + 5] * S[o + 5] * Math.exp(2 * S[o + 8] * nt) + spread * spread);   // ... and higher
+      green += E * (S[o + 4] + S[o + 5]) / (below + above) * auroraShape(z, below, above);
+      var rb = Math.sqrt(AUR_RED_BELOW * AUR_RED_BELOW + spread * spread), ra = Math.sqrt(AUR_RED_ABOVE * AUR_RED_ABOVE + spread * spread);
+      red += E * S[o + 10] * Math.exp(S[o + 11] * nt) * (AUR_RED_BELOW + AUR_RED_ABOVE) / (rb + ra) * auroraShape(h - AUR_RED_AT, rb, ra);   // tall rays are redder
+      if (S[o + 19] > 0) {
+        var pb = Math.sqrt(3.2 + spread * spread), pa = Math.sqrt(16 + spread * spread);
+        pink += E * Math.exp(rayed * n2) * 5.8 / (pb + pa) * auroraShape(z + 2.5 * S[o + 4], pb, pa);
+      }
+    }
+    if (green + red + pink <= 0) return out;
+    /* the air between: dimmer and redder towards the frame's horizon */
+    var e = A.frame2[0] * Math.pow(t, A.frame2[1]), X = 1 / (Math.sin(e * DEG) + 0.50572 * Math.pow(e + 6.07995, -1.6364)) - 1;
+    var light = [0, 0, 0], Yl = 0;
+    for (c = 0; c < 3; c++) {
+      light[c] = A.tint[0] * far * (green * A.colG[c] + A.tint[1] * red * A.colR[c] + A.tint[2] * pink * A.colP[c]) * Math.exp(-A.air[c] * X);
+      Yl += LUMA[c] * light[c];
+    }
+    /* the brightest light is held back, so that it stays a colour; dim light loses its colour, as the sky's does */
+    var held = Yl > 1e-6 ? AUR_MOST * (1 - Math.exp(-Yl / AUR_MOST)) / Yl : 1;
+    for (c = 0; c < 3; c++) light[c] *= held;
+    Yl *= held;
+    var keep = 1 - A.tint[3] * AUR_DIM_AT / (Yl + AUR_DIM_AT);
+    var xr = Math.min(t, 1) * (AUR_ROWS - 1), k0 = Math.min(AUR_ROWS - 2, Math.floor(xr)), fr = xr - k0;
+    for (c = 0; c < 3; c++) {
+      var L = mix(Yl * A.dimc[c], light[c], keep);
+      /* added to the sky's own light before the tone curve; what is returned is the display value that, screened
+         over the sky as it was drawn, lands there */
+      var sky = mix(A.under[k0 * 4 + c], A.under[k0 * 4 + 4 + c], fr), d0 = toDisplay(sky);
+      out[c] = (toDisplay(sky + (1 - sky) * (1 - Math.exp(-L))) - d0) / Math.max(1 - d0, 1e-4);
+      if (out[c] > out[3]) out[3] = out[c];
+    }
+    return out;
+  }
+  /* Screens the layer over RGBA bytes, the way the GPU blends it: the reference for the lights' pass. The noise
+     against banding is its own here too (the first pass has rounded the sky already); where there is film grain,
+     the GPU keeps it whole under the lights and this keeps it nearly so. */
+  var aurOut = [0, 0, 0, 0];
+  function auroraOnto(data, w, h, A, rnd) {
+    var x, y, c, dither = A.frame2[2], grain = A.air[3];
+    for (y = 0; y < h; y++) for (x = 0; x < w; x++) {
+      auroraPixel(A, x + 0.5, y + 0.5, aurOut);
+      var n = dither > 0 || grain > 0 ? rnd() + rnd() - 1 : 0;
+      if (!(aurOut[3] > 0)) continue;
+      var p = (y * w + x) * 4, ramp = dither * smoothstep(0, 0.001, aurOut[3]);
+      for (c = 0; c < 3; c++) { var v = clamp(aurOut[c] + n * (ramp + grain * aurOut[c]), 0, 1); data[p + c] = Math.round(v * 255 + data[p + c] * (1 - v)); }
+    }
+  }
+
   /* ---------- plain gradients, for CSS, Figma, a Flutter LinearGradient ----------
      n colours from the top edge of the frame to the bottom edge, down the middle, without the glow close to the sun
      (a flat gradient cannot hold a glow that has a centre). sunAzimuth is needed only when the view has a compass. */
@@ -642,16 +966,16 @@
 
   /* ---------- a scene: when, where, how it looks, how it is framed. Plain data, so it can be saved and passed around. ---------- */
   var SCENE = { hour: 12, latitude: 40, dayOfYear: 80, look: null, view: null,
-    /* for the stars only */
-    time: 0,          // seconds: what their shimmer runs on. Leave at 0 for a still.
-    timeLoop: 0,      // seconds after which `time` starts again: the shimmer then repeats without a seam (0 = it need not)
+    /* for the stars and the polar lights only */
+    time: 0,          // seconds: what the stars' shimmer and the lights' movement run on. Leave at 0 for a still.
+    timeLoop: 0,      // seconds after which `time` starts again: both then repeat without a seam (0 = they need not)
     trail: 0,         // hours of sky that pass during one frame. A fast run draws each star as a streak that long,
                       // as a camera's shutter would; without it stars jump from frame to frame.
     pixelScale: 1 };  // for a small preview of a larger frame: its width over the full width. Star sizes shrink with it.
   function frame(sceneIn, width, height, timeSeed) {
     var s = merge(SCENE, sceneIn), sun = sunPosition(s), sky = prepare(sun.elevation, s.look);
     var U = uniforms(sky, s.view, width, height, sun.azimuth, timeSeed);
-    U.sunPosition = sun; U.prepared = sky; U.scene = s; U.stars = stars(U);
+    U.sunPosition = sun; U.prepared = sky; U.scene = s; U.stars = stars(U); U.aurora = aurora(U);
     return U;
   }
 
@@ -1716,6 +2040,7 @@
     prepare: prepare, uniforms: uniforms, shade: shade, render: renderAll, stops: stops, css: css,
     birds: birds, birdCover: birdCover, flockAt: flockAt, flockPairs: flockPairs, flockOf: flockOf, flockFrame: flockFrame, flockShape: flockShape, flockName: flockName, flockClock: flockClock, BIRD: { numbers: BIRD_NUM, strokes: BIRD_SEGS, widths: BIRD_RADS, tail: BIRD_TAIL, round: BIRD_ROUND, ease: BIRD_EASE, hz: BIRD_HZ, shapes: BIRD_SHAPES, short: BIRD_SHORT, most: BIRD_MOST },
     stars: stars, starDot: starDot, starField: starField, STAR_EDGE: STAR_EDGE, STAR_FLOOR: STAR_FLOOR,
+    aurora: aurora, auroraPixel: auroraPixel, AURORA: { sheets: AUR_SHEETS, slots: AUR_SLOTS, rows: AUR_ROWS, path: AUR_PATH, ends: AUR_ENDS, most: AUR_MOST, fine: AUR_FINE, warp: AUR_WARP, dimAt: AUR_DIM_AT, earth: EARTH, redAt: AUR_RED_AT, redBelow: AUR_RED_BELOW, redAbove: AUR_RED_ABOVE },
     keyAt: function (h, look) { return keyAt(h, merge(LOOK, look)); }, toLinear: toLinear, toDisplay: toDisplay, merge: merge
   };
 });
@@ -1729,6 +2054,8 @@
    view.draw(TBASky.frame(scene, canvas.width, canvas.height, seed));
 
    The stars are a second, small pass over the sky: one soft dot each, from TBASky.stars() (the frame carries them).
+   The polar lights, when the look asks for them, are a third: one more shader over the whole picture, the same
+   arithmetic as TBASky.auroraPixel(), screened over the sky and its stars. The sky's own shader knows nothing of either.
 
    var sky = TBASkyGL.background(canvas, { scene: {...} });    // a live background for a page: see below */
 (function (root, factory) {
@@ -1872,6 +2199,177 @@
     '  gl_FragColor = vec4(v_col.rgb, v_col.a * max(g, 0.0));',
     '}'].join('\n');
   var CORNERS = [0, 1, 2, 2, 1, 3];
+
+  /* The polar lights: TBASky.auroraPixel() in GLSL, line for line. Its uniforms are the fields of TBASky.aurora(). */
+  var AU = Sky.AURORA, AURORA_UNIFORMS = [['u_res', 1], ['u_frame', 1], ['u_frame2', 1], ['u_camR', 1], ['u_camU', 1], ['u_camF', 1], ['u_pole', 1], ['u_air', 1],
+    ['u_tint', 1], ['u_colG', 1], ['u_colR', 1], ['u_colP', 1], ['u_dimc', 1], ['u_under', AU.rows], ['u_sheet', AU.sheets * AU.slots]];
+  function fl(v) { var t = String(v); return /[.e]/.test(t) ? t : t + '.0'; }
+  var AURORA_SHADER = [
+    'uniform vec4 u_res;      // width, height in pixels',
+    'uniform vec4 u_frame;    // window: the centre of the stars\' camera x, y, twice its scale, the horizon line (pixels)',
+    '                         // dome:   centre x, centre y, radius (pixels), where the rim starts (share of the radius)',
+    'uniform vec4 u_frame2;   // elevation at the top of the frame (deg), curve, one 8-bit step of noise, seed',
+    'uniform vec4 u_camR;     // window: the camera\'s right, up and forward, each in (east, north, up)',
+    'uniform vec4 u_camU;     // dome: cos and sin of where north is, in u_camR.xy',
+    'uniform vec4 u_camF;',
+    'uniform vec4 u_pole;     // towards the pole (east, north), how far the field leans from the vertical, 0 window or 1 dome',
+    'uniform vec4 u_air;      // what the air takes per air mass (r, g, b), film grain',
+    'uniform vec4 u_tint;     // light, red and pink against the green, how much colour dim light loses',
+    'uniform vec4 u_colG;     // the green, the red and the pink, and the colour of dim light (linear, graded)',
+    'uniform vec4 u_colR;',
+    'uniform vec4 u_colP;',
+    'uniform vec4 u_dimc;',
+    'uniform vec4 u_under[' + AU.rows + '];   // the sky under the lights, from the horizon up (linear display values)',
+    'uniform vec4 u_sheet[' + (AU.sheets * AU.slots) + '];   // the curtains, ' + AU.slots + ' fours each: see TBASky.aurora()',
+    '',
+    'float tbaHash(vec2 p) {',
+    '  vec3 p3 = fract(vec3(p.xyx) * 0.1031);',
+    '  p3 += dot(p3, p3.yzx + 33.33);',
+    '  return fract((p3.x + p3.y) * p3.z);',
+    '}',
+    'vec3 tbaSrgb(vec3 c) { return mix(c * 12.92, 1.055 * pow(max(c, 0.0), vec3(1.0 / 2.4)) - 0.055, step(vec3(0.0031308), c)); }',
+    '/* where a pixel looks: the slope of its line of sight from the magnetic zenith, its height in the frame, how far it looks up */',
+    'bool tbaAuroraLook(vec2 frag, out vec4 o) {',
+    '  vec3 d;',
+    '  float t;',
+    '  if (u_pole.w < 0.5) {',
+    '    vec2 pq = vec2(frag.x - u_frame.x, u_frame.y - frag.y) / u_frame.z;',
+    '    float k = 2.0 / (1.0 + dot(pq, pq));',
+    '    d = k * pq.x * u_camR.xyz + k * pq.y * u_camU.xyz + (k - 1.0) * u_camF.xyz;',
+    '    t = (u_frame.w - frag.y) / u_frame.w;',
+    '  } else {',
+    '    vec2 p = (frag - u_frame.xy) / u_frame.z;',
+    '    float rho = max(length(p), 0.000001);',
+    '    t = 1.0 - rho / u_frame.w;',
+    '    float el = 1.5707963 * pow(max(t, 0.0), u_frame2.y);',
+    '    vec2 u = vec2(p.x, -p.y) / rho;',
+    '    d = vec3(cos(el) * (u_camR.x * u.x + u_camR.y * u.y), cos(el) * (u_camR.x * u.y - u_camR.y * u.x), sin(el));',
+    '  }',
+    '  o = vec4(0.0, 0.0, t, d.z);',
+    '  if (d.z < 0.001 || t <= 0.0) return false;',
+    '  o.xy = d.xy / d.z + u_pole.z * u_pole.xy;',
+    '  return true;',
+    '}',
+    'float tbaAuroraShape(float z, float below, float above) {',
+    '  float q = above / below;',
+    '  return (1.0 + q) / (exp(min(-z / below, 60.0)) + q * exp(min(z / above, 60.0)));',
+    '}',
+    '/* frag: pixel position from the top left, y down. Returns what is screened over the picture, and the largest of the three. */',
+    'vec4 tbaAurora(vec2 frag) {',
+    '  vec4 v;',
+    '  vec4 vx;',
+    '  vec4 vy;',
+    '  if (!tbaAuroraLook(frag, v)) return vec4(0.0);',
+    '  vec2 n = u_pole.xy;',
+    '  float t = v.z;',
+    '  float vv = length(v.xy);',
+    '  float vn = dot(v.xy, n);',
+    '  if (vn <= 0.03 * vv) return vec4(0.0);',
+    '  float cosA = vn / vv;',
+    '  float tanA = (v.x * n.y - v.y * n.x) / vn;',
+    '  float far = smoothstep(0.001, 0.03, v.w);',
+    '  float tx = tanA;',
+    '  float ty = tanA;',
+    '  if (tbaAuroraLook(frag + vec2(1.0, 0.0), vx)) { float nX = dot(vx.xy, n); if (nX > 0.0) tx = (vx.x * n.y - vx.y * n.x) / nX; }',
+    '  if (tbaAuroraLook(frag + vec2(0.0, 1.0), vy)) { float nY = dot(vy.xy, n); if (nY > 0.0) ty = (vy.x * n.y - vy.y * n.x) / nY; }',
+    '  float dT = length(vec2(tx - tanA, ty - tanA)) / ' + fl(AU.fine) + ';',
+    '  float even = 1.0 / (1.0 + tanA * tanA / 6.25);',
+    '  float green = 0.0;',
+    '  float red = 0.0;',
+    '  float pink = 0.0;',
+    '  for (int j = 0; j < ' + AU.sheets + '; j++) {',
+    '    vec4 s0 = u_sheet[j * ' + AU.slots + '];',
+    '    if (s0.z <= 0.0) continue;',
+    '    vec4 s1 = u_sheet[j * ' + AU.slots + ' + 1];',
+    '    vec4 s2 = u_sheet[j * ' + AU.slots + ' + 2];',
+    '    vec4 s3 = u_sheet[j * ' + AU.slots + ' + 3];',
+    '    vec4 s4 = u_sheet[j * ' + AU.slots + ' + 4];',
+    '    vec4 s5 = u_sheet[j * ' + AU.slots + ' + 5];',
+    '    vec4 s6 = u_sheet[j * ' + AU.slots + ' + 6];',
+    '    float Y = s0.x;',
+    '    float u = Y * tanA;',
+    '    float du = Y * dT;',
+    '    if (abs(u) >= ' + fl(AU.ends[1]) + ') continue;',
+    '    vec3 f3 = s4.xyz * du;',
+    '    vec3 a3 = s3.xyz * even * exp(-f3 * f3);',
+    '    vec3 ph = s4.xyz * u + s5.xyz;',
+    '    float M = dot(a3, sin(ph));',
+    '    float Mu = dot(a3 * s4.xyz, cos(ph));',
+    '    float s = (Y + M) / cosA;',
+    '    float psi = s / ' + fl(AU.earth) + ';',
+    '    float sp = sin(psi);',
+    '    float cp = cos(psi);',
+    '    float q = cp - sp / vv;',
+    '    if (q <= 0.9) continue;',
+    '    float h = ' + fl(AU.earth) + ' * (1.0 / q - 1.0);',
+    '    if (h >= 700.0) continue;',
+    '    float cg = tanA + Mu * (Y / (Y + M)) * (1.0 + tanA * tanA);',
+    '    float edge = sqrt(1.0 + cg * cg);',
+    '    float path = sqrt(1.0 + vv * vv) * edge / (vv * q);',
+    '    path = path / (1.0 + path / ' + fl(AU.path) + ');',
+    '    float spread = s0.y * edge * (cp + vv * sp) / (vv * q);',
+    '    float below = sqrt(s1.x * s1.x + spread * spread);',
+    '    float z = h - s0.w;',
+    '    if (z < -14.0 * below) continue;',
+    '    vec2 f2 = s6.xy * du;',
+    '    vec2 p2 = exp(-f2 * f2) * sin(s6.xy * u + s6.zw);',
+    '    float n1 = p2.x + 0.6 * p2.y;',
+    '    float n2 = 0.0;',
+    '    float nt = 0.0;',
+    '    float rayed = 0.0;',
+    '    if (s1.w > 0.0) {',
+    '      vec4 s7 = u_sheet[j * ' + AU.slots + ' + 7];',
+    '      vec4 s8 = u_sheet[j * ' + AU.slots + ' + 8];',
+    '      vec4 s9 = u_sheet[j * ' + AU.slots + ' + 9];',
+    '      vec4 s10 = u_sheet[j * ' + AU.slots + ' + 10];',
+    '      vec2 b = s10.xy * u + s10.zw;',
+    '      float uw = u + ' + fl(AU.warp[0]) + ' / s10.x * sin(b.x) + ' + fl(AU.warp[1]) + ' / s10.y * sin(b.y);',
+    '      float dw = du * (1.0 + ' + fl(AU.warp[0]) + ' * cos(b.x) + ' + fl(AU.warp[1]) + ' * cos(b.y));',
+    '      vec4 f4 = s7 * dw;',
+    '      vec4 r4 = s9 * exp(-f4 * f4) * sin(s7 * uw + s8);',
+    '      n2 = r4.x + r4.y + r4.z + r4.w;',
+    '      nt = r4.x + r4.y;',
+    '      rayed = s1.w * clamp(0.7 + 0.5 * n1, 0.2, 1.5) * (0.3 + 0.7 * smoothstep(0.0, 1.5 * s1.y, z));',
+    '    }',
+    '    float E = s0.z * path * exp(s1.z * n1 + rayed * n2) * s3.w * (1.0 - smoothstep(' + fl(AU.ends[0]) + ', ' + fl(AU.ends[1]) + ', abs(u))) * (1.0 - smoothstep(450.0, 700.0, h));',
+    '    z += s2.y * nt;',
+    '    float above = sqrt(s1.y * s1.y * exp(2.0 * s2.x * nt) + spread * spread);',
+    '    green += E * (s1.x + s1.y) / (below + above) * tbaAuroraShape(z, below, above);',
+    '    float rb = sqrt(' + fl(AU.redBelow * AU.redBelow) + ' + spread * spread);',
+    '    float ra = sqrt(' + fl(AU.redAbove * AU.redAbove) + ' + spread * spread);',
+    '    red += E * s2.z * exp(s2.w * nt) * ' + fl(AU.redBelow + AU.redAbove) + ' / (rb + ra) * tbaAuroraShape(h - ' + fl(AU.redAt) + ', rb, ra);',
+    '    if (s4.w > 0.0) {',
+    '      float pb = sqrt(3.2 + spread * spread);',
+    '      float pa = sqrt(16.0 + spread * spread);',
+    '      pink += E * exp(rayed * n2) * 5.8 / (pb + pa) * tbaAuroraShape(z + 2.5 * s1.x, pb, pa);',
+    '    }',
+    '  }',
+    '  if (green + red + pink <= 0.0) return vec4(0.0);',
+    '  float e = u_frame2.x * pow(t, u_frame2.y);',
+    '  float X = 1.0 / (sin(e * 0.01745329252) + 0.50572 * pow(e + 6.07995, -1.6364)) - 1.0;',
+    '  vec3 light = u_tint.x * far * (green * u_colG.xyz + u_tint.y * red * u_colR.xyz + u_tint.z * pink * u_colP.xyz) * exp(-u_air.xyz * X);',
+    '  float Yl = dot(light, vec3(0.2126, 0.7152, 0.0722));',
+    '  float held = Yl > 0.000001 ? ' + fl(AU.most) + ' * (1.0 - exp(-Yl / ' + fl(AU.most) + ')) / Yl : 1.0;',
+    '  light *= held;',
+    '  Yl *= held;',
+    '  light = mix(Yl * u_dimc.xyz, light, 1.0 - u_tint.w * ' + fl(AU.dimAt) + ' / (Yl + ' + fl(AU.dimAt) + '));',
+    '  float xr = min(t, 1.0) * ' + fl(AU.rows - 1) + ';',
+    '  vec3 sky = vec3(0.0);',
+    '  for (int k = 0; k < ' + AU.rows + '; k++) sky += max(0.0, 1.0 - abs(xr - float(k))) * u_under[k].xyz;',
+    '  vec3 d0 = tbaSrgb(sky);',
+    '  vec3 a = (tbaSrgb(sky + (1.0 - sky) * (1.0 - exp(-light))) - d0) / max(1.0 - d0, vec3(0.0001));',
+    '  return vec4(a, max(a.r, max(a.g, a.b)));',
+    '}',
+    '/* with the noise: its own against banding where the lights are, and the sky\'s own grain kept whole under them */',
+    'vec4 tbaAuroraLayer(vec2 frag) {',
+    '  vec4 a = tbaAurora(frag);',
+    '  if (a.w <= 0.0) return vec4(0.0);',
+    '  float n2 = tbaHash(frag + u_frame2.w + 17.3) + tbaHash(frag + u_frame2.w + 78.9) - 1.0;',
+    '  float n1 = tbaHash(frag + u_frame2.w) + tbaHash(frag + u_frame2.w + 61.7) - 1.0;',
+    '  return vec4(clamp(a.rgb + n2 * u_frame2.z * smoothstep(0.0, 0.001, a.w) + n1 * u_air.w * a.rgb, 0.0, 1.0), 0.0);',
+    '}'
+  ].join('\n');
+  var AURORA_FRAG = 'precision highp float;\n' + AURORA_SHADER + '\nvoid main() { gl_FragColor = tbaAuroraLayer(vec2(gl_FragCoord.x, u_res.y - gl_FragCoord.y)); }\n';
   var FRAG = 'precision highp float;\n' + SHADER + '\nvoid main() { gl_FragColor = tbaSky(vec2(gl_FragCoord.x, u_res.y - gl_FragCoord.y)); }\n';
   var FLUTTER = '#version 460 core\n\n// Generated from src/sky-gl.js by tools/build.cjs. Do not edit here.\n\n#include <flutter/runtime_effect.glsl>\n\nprecision highp float;\n\nout vec4 fragColor;\n\n' +
     SHADER + '\n\nvoid main() {\n  fragColor = tbaSky(FlutterFragCoord().xy);\n}\n';
@@ -2020,6 +2518,29 @@
     UNIFORMS.forEach(function (u) { L[u[0]] = gl.getUniformLocation(pr, u[1] > 1 ? u[0] + '[0]' : u[0]); });
     /* the stars' own small program; if it does not build, the sky is drawn without them */
     var sp = program(STAR_VERT, STAR_FRAG, ['a_dot', 'a_tint']), sres = sp && gl.getUniformLocation(sp, 'u_res'), sbuf = sp && gl.createBuffer(), sdata = new Float32Array(0);
+    /* the polar lights' program: built the first time a frame asks for it; if it does not build, there are none */
+    var ap = null, AL = null, lightsTried = false;
+    function drawAurora(U) {
+      var A = U.aurora;
+      if (!lightsTried) {
+        lightsTried = true;
+        ap = program(VERT, AURORA_FRAG, ['a']);
+        if (ap) { AL = {}; AURORA_UNIFORMS.forEach(function (u) { AL[u[0]] = gl.getUniformLocation(ap, u[1] > 1 ? u[0] + '[0]' : u[0]); }); }
+      }
+      if (!ap) return false;
+      gl.useProgram(ap);
+      gl.bindBuffer(gl.ARRAY_BUFFER, buf); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+      gl.uniform4f(AL.u_res, U.width, U.height, 0, 0);
+      gl.uniform4fv(AL.u_frame, A.frame); gl.uniform4fv(AL.u_frame2, A.frame2); gl.uniform4fv(AL.u_camR, A.camR); gl.uniform4fv(AL.u_camU, A.camU); gl.uniform4fv(AL.u_camF, A.camF);
+      gl.uniform4fv(AL.u_pole, A.pole); gl.uniform4fv(AL.u_air, A.air); gl.uniform4fv(AL.u_tint, A.tint);
+      gl.uniform4fv(AL.u_colG, A.colG); gl.uniform4fv(AL.u_colR, A.colR); gl.uniform4fv(AL.u_colP, A.colP); gl.uniform4fv(AL.u_dimc, A.dimc);
+      gl.uniform4fv(AL.u_under, A.under); gl.uniform4fv(AL.u_sheet, A.sheets);
+      /* screened over the sky and its stars: what is there + (1 - what is there) * the lights; the alpha stays */
+      gl.enable(gl.BLEND); gl.blendFuncSeparate(gl.ONE, gl.ONE_MINUS_SRC_COLOR, gl.ZERO, gl.ONE);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      gl.disable(gl.BLEND);
+      return true;
+    }
     gl.disable(gl.DEPTH_TEST); gl.disable(gl.BLEND);
     gl.enableVertexAttribArray(0);
     function drawStars(U) {
@@ -2042,7 +2563,7 @@
       gl.disable(gl.BLEND); gl.disableVertexAttribArray(1);
     }
     return {
-      kind: 'webgl', gl: gl,
+      kind: 'webgl', gl: gl, lights: false,
       draw: function (U) {
         gl.viewport(0, 0, canvas.width, canvas.height);
         gl.useProgram(pr);
@@ -2055,6 +2576,7 @@
         gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT);
         gl.drawArrays(gl.TRIANGLES, 0, 3);
         if (sp && U.stars && U.stars.count) drawStars(U);
+        this.lights = U.aurora ? drawAurora(U) : false;       // true when this picture has the polar lights in it
       }
     };
   }
@@ -2063,15 +2585,17 @@
   function createCPU(canvas) {
     var ctx = canvas.getContext('2d'), small = null;
     return {
-      kind: 'cpu', scale: 1,
+      kind: 'cpu', scale: 1, lights: false,
       draw: function (U) {
         var s = this.scale, w = Math.max(2, Math.round(U.width * s)), h = Math.max(2, Math.round(U.height * s));
+        this.lights = !!U.aurora;
         if (s >= 1) { ctx.putImageData(new ImageData(Sky.render(U, null), U.width, U.height), 0, 0); return; }
         /* a smaller picture needs its pixel measures scaled with it */
         var V = {}; for (var k in U) V[k] = U[k];
         V.width = w; V.height = h;
         if (U.view2[0] > 0.5) V.view = [U.view[0] * s, U.view[1] * s, U.view[2] * s, U.view[3]];
         if (U.stars) { V.scene = Sky.merge(U.scene, { pixelScale: (U.scene.pixelScale || 1) * s }); V.stars = Sky.stars(V); }
+        if (U.aurora) V.aurora = Sky.aurora(V);
         if (!small) small = document.createElement('canvas');
         small.width = w; small.height = h;
         small.getContext('2d').putImageData(new ImageData(Sky.render(V, null), w, h), 0, 0);
@@ -2085,7 +2609,8 @@
   /* A live background for a page. Give it a canvas that CSS sizes, for example
        canvas { position: fixed; inset: 0; width: 100%; height: 100%; }
      and it keeps the canvas sharp, draws again only when something changed, and stays alive only where that costs
-     little: the stars shimmer at about thirty pictures a second, and a followed clock moves the sky by itself.
+     little: the stars shimmer and the polar lights move at about thirty pictures a second, and a followed clock moves
+     the sky by itself.
 
        var sky = TBASkyGL.background(canvas, { scene: { hour: 23, look: 'tba', view: { compass: 270 } } });
        sky.set({ hour: 4 });     // change the scene: only the fields given
@@ -2094,8 +2619,8 @@
      options: scene        what to draw (see TBASky.SCENE). Its hour is used as it is ...
               place        ... unless a place is given: { latitude, longitude } follows the real time of day there
               pixelRatio   the most device pixels per CSS pixel to draw at (default 2; the stars are finer at 3)
-              fps          pictures a second while the stars shimmer (default 30)
-     The shimmer is left out for people who ask their system for less motion. A hidden page draws nothing. */
+              fps          pictures a second while the stars shimmer or the lights move (default 30)
+     Both stand still for people who ask their system for less motion. A hidden page draws nothing. */
   function background(canvas, options) {
     var o = options || {}, view = api.create(canvas), scene = Sky.merge(Sky.SCENE, o.scene), stopped = false, dirty = true, last = -1e9, shimmer = false, raf = 0;
     var calm = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -2117,7 +2642,8 @@
       var U = Sky.frame(Sky.merge(s, { time: calm ? 0 : clock(s, canvas.width, canvas.height, now / 1000), pixelScale: scale }), canvas.width, canvas.height, 0);
       flying = !calm && !!U.birds && U.birds.live;
       view.draw(U);
-      shimmer = !calm && !!U.stars && U.stars.live; dirty = false; last = now;
+      /* alive while the stars shimmer or the polar lights move; without a graphics card the lights are a still picture */
+      shimmer = !calm && ((!!U.stars && U.stars.live) || (!!U.aurora && U.aurora.live)) && !(view.kind === 'cpu' && U.aurora); dirty = false; last = now;
     }
     raf = requestAnimationFrame(tick);
     return {
@@ -2129,6 +2655,7 @@
 
   var api = {
     SHADER: SHADER, FRAGMENT_WEBGL: FRAG, FRAGMENT_FLUTTER: FLUTTER, UNIFORMS: UNIFORMS, pack: pack, lastError: null,
+    AURORA_SHADER: AURORA_SHADER, AURORA_FRAGMENT_WEBGL: AURORA_FRAG, AURORA_UNIFORMS: AURORA_UNIFORMS,
     create: function (canvas, opts) { return (!(opts && opts.cpu) && createGL(canvas, opts)) || createCPU(canvas); },
     background: background
   };
