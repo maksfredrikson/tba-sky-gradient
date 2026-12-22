@@ -1901,9 +1901,13 @@
      are, a preview shows the flight of the frame itself, and the room is never larger than the frame. */
   function flockShape(width, height) {
     var long = width > height ? width / height : height / width, rung = 1, next = BIRD_SHAPES[0];
+    if (!(long < Infinity)) return 1;                                         // a frame with no width or no height has no shape (and the steps below would never end)
     while (next <= long) { rung = next; next *= BIRD_SHAPES[1]; }
     return rung;
   }
+  /* Whether a frame has room for birds at all: a frame with no width or no height (a canvas that is folded away),
+     or one whose size is not a number, shows none, and no flock is made for it. */
+  function flockRoom(width, height) { return width > 0 && height > 0 && width < Infinity && height < Infinity; }
 
   /* What a frame asks of its flock: the shape of its room, the settings and the length of the round, and a key that
      names the flight: two frames with the same key show the same birds.
@@ -1911,7 +1915,7 @@
      the flock's pace or more, and from two and a half seconds down a flock no longer holds together. Such a loop
      is flown as if there were none. */
   function flockAsk(U, G) {
-    var look = U.prepared.look, loop = U.scene.timeLoop >= BIRD_SHORT ? U.scene.timeLoop : 0;
+    var look = U.prepared.look, loop = U.scene.timeLoop >= BIRD_SHORT && U.scene.timeLoop < Infinity ? U.scene.timeLoop : 0;      // a loop without an end is no loop
     var n = Math.min(BIRD_MOST, Math.round(look.birds)), near = clamp(+look.birdSize || 1, 0.25, 4), act = clamp(+look.birdActivity || 0, 0, 1), seed = Math.round(+look.birdSeed || 0), chaos = clamp(+look.birdChaos || 0, 0, 1);
     var L = loop > 0 ? loop / Math.ceil(loop / BIRD_ROUND) : BIRD_ROUND, A, B;
     if (G.dome) A = B = Math.floor(G.A * 100 + 1e-6) / 100;
@@ -1938,11 +1942,11 @@
     return made;
   }
 
-  /* The name of the flight a scene shows in a frame of this size, without flying it; null with no birds. Two frames
-     of one name show the same birds. */
+  /* The name of the flight a scene shows in a frame of this size, without flying it; null with no birds, and in a
+     frame with no width or no height. Two frames of one name show the same birds. */
   function flockName(sceneIn, width, height) {
     var s = merge(SCENE, sceneIn), look = merge(LOOK, typeof s.look === 'string' ? LOOKS[s.look] : s.look);
-    if (!(look.birds >= 0.5)) return null;
+    if (!(look.birds >= 0.5) || !flockRoom(width, height)) return null;
     var U = { width: width, height: height, options: merge(VIEW, s.view), scene: s, prepared: { look: look } };
     return flockAsk(U, flockFrame(U)).key;
   }
@@ -1977,7 +1981,7 @@
   function birdWide(half, thin, k) { return Math.max(BIRD_FINE, Math.sqrt(half * half + thin * thin) * k); }
   function birds(U) {
     var sky = U.prepared, sc = U.scene;
-    if (!sky || !sc || !(sky.look.birds >= 0.5)) return null;
+    if (!sky || !sc || !(sky.look.birds >= 0.5) || !flockRoom(U.width, U.height)) return null;
     var G = flockFrame(U), S = flockOf(U, G), n = S.n, W = U.width, H = U.height, t = sc.time || 0, P = S.now, unit = G.unit, far = S.far, dome = G.dome;
     /* the moment within the round, taken off exactly: so a moment whole rounds later is the same moment to the last
        bit, in the flight and in the wing beats */

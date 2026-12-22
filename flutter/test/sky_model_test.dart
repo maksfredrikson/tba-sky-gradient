@@ -263,4 +263,19 @@ void main() {
     expect(clock.at(other, 111.0), 0.0, reason: 'another flock starts at the start of its round');
     expect(clock.at(null, 7.0), 7.0);
   });
+
+  // A widget that is folded away has no height. The web's model, as first published, never came back from such a frame.
+  test('a frame with no width or no height has no birds, and a loop without an end is no loop', () {
+    final SkyLook look = SkyLook.tba.copyWith(birds: 60, birdAt: const Offset(0.3, 0.3), birdRange: 0.4);
+    for (final List<double> size in const <List<double>>[<double>[390.0, 0.0], <double>[0.0, 844.0], <double>[0.0, 0.0], <double>[-5.0, 844.0], <double>[double.nan, 844.0], <double>[double.infinity, 844.0]]) {
+      for (final SkyView view in const <SkyView>[SkyView(), SkyView(mode: SkyViewMode.dome)]) {
+        expect(SkyModel.flockAsk(look, view, size[0], size[1]), isNull, reason: '${size[0]} by ${size[1]}');
+        expect(model.birdsOf(SkyScene(hour: 17.0, look: look, view: view), size[0], size[1]), isNull, reason: '${size[0]} by ${size[1]}');
+      }
+    }
+    final SkyFlockAsk? plain = SkyModel.flockAsk(look, const SkyView(), 390.0, 844.0);
+    final SkyFlockAsk? endless = SkyModel.flockAsk(look, const SkyView(), 390.0, 844.0, timeLoop: double.infinity);
+    expect(plain, isNotNull);
+    expect(endless!.key, plain!.key, reason: 'a loop without an end is flown as no loop');
+  });
 }

@@ -1123,6 +1123,10 @@ const double _birdCut = 0.004; // a bird fainter than this (one 8-bit step) is l
 const double _birdFine = 0.28; // no stroke is thinner than this, in device pixels (half-width): a thinner one would flicker
 const int _birdHeld = 4000; // the flocks flown lately are kept: up to this many birds in all
 
+// Whether a frame has room for birds at all: a frame with no width or no height (a widget that is folded away), or
+// one whose size is not a number, shows none, and no flock is made for it.
+bool _flockRoom(double width, double height) => width > 0 && height > 0 && width < double.infinity && height < double.infinity;
+
 // Where the frame puts its birds. The camera stands where the viewer is: in a window it looks level, straight into
 // the frame, and sees the horizon at the frame's horizon line; in the disc it looks straight up.
 // unit: pixels per unit. a, b: the width and the height of the sky part of the frame (the disc: its width), in units.
@@ -2120,9 +2124,9 @@ class SkyModel {
   /// (its shape is what matters). [timeLoop]: the length of the loop the scene's time belongs to, 0 for none; a
   /// loop shorter than four seconds is flown as if there were none.
   static SkyFlockAsk? flockAsk(SkyLook look, SkyView view, double width, double height, {double timeLoop = 0.0}) {
-    if (!(look.birds >= 1)) return null;
+    if (!(look.birds >= 1) || !_flockRoom(width, height)) return null;
     final _FlockFrame g = _FlockFrame(view, width, height);
-    final double loop = timeLoop >= kSkyBirdShort ? timeLoop : 0.0;
+    final double loop = timeLoop >= kSkyBirdShort && timeLoop < double.infinity ? timeLoop : 0.0; // a loop without an end is no loop
     final int n = math.min(kSkyBirdMost, look.birds);
     final double near = _clamp(look.birdSize.isNaN || look.birdSize == 0 ? 1.0 : look.birdSize, 0.25, 4.0);
     final double act = _clamp(look.birdActivity.isNaN ? 0.0 : look.birdActivity, 0.0, 1.0);
@@ -2215,6 +2219,7 @@ class SkyModel {
   /// The same for a flock that is at hand.
   SkyBirds? birdsFrom(SkyFlock s, SkyUniforms u, SkyMoment moment, SkyView view, {double time = 0.0, double pixelRatio = 1.0}) {
     final double w = u.width * pixelRatio, h = u.height * pixelRatio;
+    if (!_flockRoom(w, h)) return null;
     final _FlockFrame g = _FlockFrame(view, w, h);
     final int n = s.n;
     final Float64List p = s.now;

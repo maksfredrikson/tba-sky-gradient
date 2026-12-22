@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 'use strict';
-/* The flock of birds, checked. No browser is needed for the first four.
+/* The flock of birds, checked. No browser is needed for the first five.
 
    node tools/check-birds.cjs               all of:
      same      the same moment gives the same flock, however it is reached: asked for straight away, walked to at 24, 30
@@ -8,9 +8,11 @@
      loop      a loop closes: its last moment is its first, nothing jumps across the seam; and how far the closing moves a bird
      holds     many flocks, each over its whole round: they stay together, in the frame and above the horizon
      cost      what a moment costs when nothing is known yet, and what a step costs
+     odd       frames and scenes nobody would ask for on purpose (no height, a size or a loop without end): the model
+               comes back from each of them
    node tools/check-birds.cjs --engine      also: the flock in another JavaScript engine, when one is at hand (macOS has one)
    node tools/check-birds.cjs --pictures    also: stills against the frames of a run, drawn in headless Chrome (slower)
-   node tools/check-birds.cjs --only=loop   one of them: same, loop, holds or cost
+   node tools/check-birds.cjs --only=loop   one of them: same, loop, holds, cost or odd
    node tools/check-birds.cjs --thorough    nine times as many flocks in `holds` (ten minutes or so)
    node tools/check-birds.cjs --chaos=0     every flock at that looseness (the look's birdChaos, 0 to 1). Without it the
                                             flocks are flown at 0.5, the default, and some at 0 and at 1
@@ -332,6 +334,35 @@ function digest(Sky) {
   });
   return out.join(' ');
 }
+/* ---------- odd frames ---------- */
+/* Nobody asks for these on purpose, but a page gives them: a canvas that is folded away has no height. The model has
+   to come back from each (as first published it did not: the ladder of shapes never ended for a frame with no
+   height), so each is asked for in a process of its own, with a time limit. */
+function checkOdd() {
+  console.log('Frames and scenes nobody would ask for');
+  const cases = [                      // what it is, width and height, changes to the look, changes to the scene, what is expected
+    ['no height', '300, 0', '{}', '{}', 'none'], ['no width', '0, 300', '{}', '{}', 'none'], ['no size at all', '0, 0', '{}', '{}', 'none'],
+    ['a height too small to divide by', '300, 1e-320', '{}', '{}', 'back'], ['a width without end', 'Infinity, 300', '{}', '{}', 'none'],
+    ['a width that is not a number', 'NaN, 300', '{}', '{}', 'none'], ['a width below nothing', '-5, 300', '{}', '{}', 'none'],
+    ['no height, the flock given a place', '300, 0', '{ birdAt: [0.3, 0.3], birdRange: 0.4 }', '{}', 'none'],
+    ['no height, the disc', '300, 0', '{}', "{ view: { mode: 'dome' } }", 'none'], ['no size, the disc, a place', '0, 0', '{ birdAt: [0.3, 0.3] }', "{ view: { mode: 'dome' } }", 'none'],
+    ['a loop without end', '300, 400', '{}', '{ timeLoop: Infinity }', 'plain'], ['a loop that is not a number', '300, 400', '{}', '{ timeLoop: NaN }', 'plain'],
+    ['a moment without end', '300, 400', '{}', '{ time: Infinity }', 'plain'], ['a moment that is not a number', '300, 400', '{}', '{ time: NaN }', 'plain'],
+    ['a place that is not a number', '300, 400', '{ birdAt: [NaN, 0.5] }', '{}', 'plain'], ['a seed without end', '300, 400', '{ birdSeed: Infinity }', '{}', 'back'],
+  ];
+  const Sky = fresh(), plain = '40|' + Sky.flockName({ hour: 17, look: Sky.merge(Sky.LOOKS.tba, { birds: 40 }) }, 300, 400), bad = [];
+  cases.forEach(c => {
+    const code = 'const Sky = require(' + JSON.stringify(CORE) + '); const sc = Object.assign({ hour: 17, look: Sky.merge(Sky.LOOKS.tba, Object.assign({ birds: 40 }, ' + c[2] + ')) }, ' + c[3] + ');' +
+      'const U = Sky.frame(sc, ' + c[1] + ', 0); console.log((U.birds ? U.birds.count : "none") + "|" + Sky.flockName(sc, ' + c[1] + '));';
+    let got;
+    try { got = execFileSync(process.execPath, ['-e', code], { encoding: 'utf8', timeout: 20000, stdio: ['ignore', 'pipe', 'pipe'] }).trim(); }
+    catch (e) { got = e.code === 'ETIMEDOUT' ? 'did not come back in 20 seconds' : 'failed: ' + String(e.stderr || e.message).split('\n').filter(l => /Error/.test(l))[0]; }
+    if (c[4] === 'none' ? got !== 'none|null' : c[4] === 'plain' ? got !== plain : !/^(none|\d+)\|/.test(got)) bad.push(c[0] + ': ' + got);
+  });
+  say(!bad.length, cases.length + ' of them (no height, no width, a size, a loop or a moment without end or not a number): the model comes back from each, with no birds and no flock made where the frame has no room, and with the plain flock where a loop or a moment is no number' +
+    (bad.length ? '\n      not so: ' + bad.join('\n              ') : ''));
+}
+
 function checkEngine() {
   console.log('The same flock in another engine');
   const jsc = ['/System/Library/Frameworks/JavaScriptCore.framework/Versions/Current/Helpers/jsc', '/System/Library/Frameworks/JavaScriptCore.framework/Versions/A/Helpers/jsc'].find(f => fs.existsSync(f));
@@ -380,6 +411,7 @@ if (!only || only === 'loop') checkLoop();
 if (!only || only === 'holds') checkHolds();
 if (!only || only === 'holds' || only === 'place') checkHolds(true);
 if (!only || only === 'cost') checkCost();
+if (!only || only === 'odd') checkOdd();
 if (has('engine')) checkEngine();
 if (has('pictures')) checkPictures();
 console.log(failed ? failed + ' NOT as it should be.' : 'All as it should be.');
