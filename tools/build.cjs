@@ -96,7 +96,9 @@ const double kSkyMieCap = ${meta.mieCap};
   const r6 = v => Math.round(v * 1e6) / 1e6, cases = [];
   const scenes = [
     { hour: 12, look: 'tba' }, { hour: 6.1, look: 'tba' }, { hour: 18.3, look: 'tba', view: { compass: 270 } }, { hour: 19.0, look: 'measured', view: { heading: 180 } },
-    { hour: 0.5, look: 'tba' }, { hour: 17.2, latitude: 60, dayOfYear: 172, look: 'tba', view: { mode: 'dome' } }, { hour: 5.2, latitude: -33, dayOfYear: 355, look: 'measured', view: { heading: 90, horizon: 0.8, top: 60 } }
+    { hour: 0.5, look: 'tba' }, { hour: 17.2, latitude: 60, dayOfYear: 172, look: 'tba', view: { mode: 'dome' } }, { hour: 5.2, latitude: -33, dayOfYear: 355, look: 'measured', view: { heading: 90, horizon: 0.8, top: 60 } },
+    { hour: 16.5, look: 'tba', view: { compass: 270, horizon: 0.5, groundSoft: 0.3, ground: [0.957, 0.957, 0.957], lift: 1 } },
+    { hour: 11.4, look: 'tba', view: { compass: 180, horizon: 0.5, groundSoft: 0.3, ground: [0.957, 0.957, 0.957], lift: 0.5 } }
   ];
   for (const scene of scenes) {
     const W = 90, H = 160, U = Sky.frame(scene, W, H, 0), px = [0, 0, 0, 1], pixels = [];

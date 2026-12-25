@@ -313,6 +313,7 @@ class SkyView {
     this.ground = const <double>[0.102, 0.118, 0.137],
     this.groundMix = 1.0,
     this.groundSoft = 0.12,
+    this.lift = 0.0,
     this.cx = 0.5,
     this.cy = 0.5,
     this.radius = 0.5,
@@ -330,6 +331,9 @@ class SkyView {
   final List<double> ground; // what lies beyond the horizon, display sRGB 0..1 (the app's black #1A1E23)
   final double groundMix; // 0 = keep the horizon colour beyond the horizon, 1 = fade to the ground colour
   final double groundSoft; // how far the fade to the ground runs: share of the height (window) or of the radius (dome)
+  // window: 0..1, how far the band from groundSoft above the horizon to groundSoft below it keeps the lightness and
+  // chroma of its top row on the way to the ground (no grey haze). 0 = off, the picture as before
+  final double lift;
   final double cx; // dome: centre, as a share of the width
   final double cy; // dome: centre, as a share of the height
   final double radius; // dome: radius as a share of the smaller side
@@ -349,6 +353,7 @@ class SkyView {
     List<double>? ground,
     double? groundMix,
     double? groundSoft,
+    double? lift,
     double? cx,
     double? cy,
     double? radius,
@@ -366,6 +371,7 @@ class SkyView {
       ground: ground ?? this.ground,
       groundMix: groundMix ?? this.groundMix,
       groundSoft: groundSoft ?? this.groundSoft,
+      lift: lift ?? this.lift,
       cx: cx ?? this.cx,
       cy: cy ?? this.cy,
       radius: radius ?? this.radius,
@@ -387,6 +393,7 @@ class SkyView {
         _sameList(other.ground, ground) &&
         other.groundMix == groundMix &&
         other.groundSoft == groundSoft &&
+        other.lift == lift &&
         other.cx == cx &&
         other.cy == cy &&
         other.radius == radius &&
@@ -395,7 +402,7 @@ class SkyView {
   }
 
   @override
-  int get hashCode => Object.hash(mode, heading, compass, span, top, horizon, curve, groundMix, groundSoft, cx, cy, radius, rim, north);
+  int get hashCode => Object.hash(mode, heading, compass, span, top, horizon, curve, groundMix, groundSoft, lift, cx, cy, radius, rim, north);
 }
 
 /// When, where, how it looks, how it is framed.
@@ -1630,7 +1637,7 @@ class SkyModel {
       width: width,
       height: height,
       view: dome ? <double>[view.cx * width, view.cy * height, r, view.rim] : <double>[heading * _deg, view.span * _deg, view.top, view.horizon],
-      view2: <double>[dome ? 1.0 : 0.0, view.curve, math.max(1e-4, view.groundSoft), 0.0],
+      view2: <double>[dome ? 1.0 : 0.0, view.curve, math.max(1e-4, view.groundSoft), dome ? 0.0 : _clamp(view.lift, 0.0, 1.0)],
       sun: <double>[math.sin(h), math.cos(h), math.sin(az), -math.cos(az)],
       lookV: <double>[0.0, look.grain, look.dither, seed],
       ground: <double>[_toLinear(view.ground[0]), _toLinear(view.ground[1]), _toLinear(view.ground[2]), view.groundMix],
@@ -1649,25 +1656,8 @@ class SkyModel {
     return uniforms(prepare(sun.elevation, scene.look), scene.view, width, height, sunAzimuth: sun.azimuth, seed: seed);
   }
 
-  /// One pixel, the same arithmetic as shaders/sky.frag. [x], [y] from the top left, in the units of the width and
-  /// height given to [uniforms]. [out] becomes [r, g, b, a]: display sRGB 0..1, not premultiplied, no dither or grain.
-  void shade(SkyUniforms u, double x, double y, List<double> out) {
-    final double ux = x / u.width, uy = y / u.height;
-    double e, cphi, alpha = 1.0, below = 0.0;
-    if (u.view2[0] < 0.5) {
-      final double t = (u.view[3] - uy) / u.view[3];
-      e = t > 0 ? u.view[2] * math.pow(t, u.view2[1]).toDouble() : 0.0;
-      below = math.max(uy - u.view[3], 0.0);
-      cphi = math.cos(u.view[0] + (ux - 0.5) * u.view[1]);
-    } else {
-      final double px = (x - u.view[0]) / u.view[2], py = (y - u.view[1]) / u.view[2];
-      final double rho = math.sqrt(px * px + py * py), rh = 1 - u.view[3], q = math.max(rho, 1e-5);
-      e = 90 * math.pow(math.max(1 - rho / rh, 0.0), u.view2[1]).toDouble();
-      below = math.max(rho - rh, 0.0);
-      cphi = (px * u.sun[2] + py * u.sun[3]) / q;
-      alpha = 1 - _smoothstep(rh, 1.0, rho);
-    }
-    cphi = _clamp(cphi, -1.0, 1.0);
+  /// The colour at elevation [e] (degrees) and angle cosine [cphi], after the tone curve: linear, into out[0..2].
+  void _colourAt(SkyUniforms u, double e, double cphi, List<double> out) {
     final double xe = math.sqrt(_clamp(e / 90, 0.0, 1.0)) * (_nEl - 1), xa = math.acos(cphi) / math.pi * (_nAz - 1);
     final List<double> wAz = List<double>.filled(_nAz, 0.0);
     for (int k = 0; k < _nAz; k++) {
@@ -1713,7 +1703,6 @@ class SkyModel {
     col[0] *= kc;
     col[1] *= kc;
     col[2] *= kc;
-    final double gm = _smoothstep(0.0, u.view2[2], below) * u.ground[3];
     // grade. Where it pushes a channel below zero (the deepest oranges of the brand look are outside sRGB) the channel
     // is eased in instead of cut off: a cut leaves a crease, and a crease shows as a line in a smooth gradient.
     final List<double> gr = <double>[0.0, 0.0, 0.0];
@@ -1727,9 +1716,92 @@ class SkyModel {
     final double yg = _luma[0] * gr[0] + _luma[1] * gr[1] + _luma[2] * gr[2], hot = yg * yg / (yg * yg + 9);
     for (int c = 0; c < 3; c++) {
       double v = _mix(gr[c], yg, hot);
-      v = 1 - math.exp(-v); // tone curve
-      v = _mix(v, u.ground[c], gm); // beyond the horizon
-      out[c] = _clamp(_toDisplay(v), 0.0, 1.0);
+      out[c] = 1 - math.exp(-v); // tone curve
+    }
+  }
+
+  // OKLab, for the band under the horizon (lift)
+  static void _toLab(List<double> c, List<double> o) {
+    final double l = _cbrt(math.max(0.0, 0.4122214708 * c[0] + 0.5363325363 * c[1] + 0.0514459929 * c[2]));
+    final double m = _cbrt(math.max(0.0, 0.2119034982 * c[0] + 0.6806995451 * c[1] + 0.1073969566 * c[2]));
+    final double s = _cbrt(math.max(0.0, 0.0883024619 * c[0] + 0.2817188376 * c[1] + 0.6299787005 * c[2]));
+    o[0] = 0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s;
+    o[1] = 1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s;
+    o[2] = 0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s;
+  }
+
+  static double _cbrt(double v) => v <= 0 ? 0.0 : math.pow(v, 1 / 3).toDouble();
+
+  static void _fromLab(List<double> o, List<double> c) {
+    double l = o[0] + 0.3963377774 * o[1] + 0.2158037573 * o[2];
+    double m = o[0] - 0.1055613458 * o[1] - 0.0638541728 * o[2];
+    double s = o[0] - 0.0894841775 * o[1] - 1.2914855480 * o[2];
+    l = l * l * l;
+    m = m * m * m;
+    s = s * s * s;
+    c[0] = _clamp(4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s, 0.0, 1.0);
+    c[1] = _clamp(-1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s, 0.0, 1.0);
+    c[2] = _clamp(-0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s, 0.0, 1.0);
+  }
+
+  // lift (window only, view2[3]): in the band from groundSoft above the horizon to groundSoft below it, the colour
+  // keeps at least the lightness and the chroma of a straight path in OKLab from the band's top row to its bottom
+  // row, so the haze near the horizon does not turn it grey on its way to the ground. Its hue and chroma are the
+  // two colours' a, b weighted by their chroma: they change smoothly, with no edge where one becomes the stronger
+  // and no sweep through other hues where the two disagree. out: linear.
+  void _lift(SkyUniforms u, double uy, double cphi, List<double> out) {
+    final double top = u.view[3] - u.view2[2], s = (uy - top) / (2 * u.view2[2]);
+    if (s <= 0 || s >= 1) return;
+    final double et = top > 0 ? u.view[2] * math.pow(u.view2[2] / u.view[3], u.view2[1]).toDouble() : u.view[2];
+    final List<double> a = <double>[0.0, 0.0, 0.0], t = <double>[0.0, 0.0, 0.0], b = <double>[0.0, 0.0, 0.0];
+    final List<double> p = <double>[0.0, 0.0, 0.0], q = <double>[0.0, 0.0, 0.0];
+    _toLab(out, a);
+    _colourAt(u, et, cphi, t);
+    _toLab(t, p);
+    _colourAt(u, 0.0, cphi, b);
+    for (int c = 0; c < 3; c++) {
+      b[c] = _mix(b[c], u.ground[c], u.ground[3]);
+    }
+    _toLab(b, q);
+    for (int c = 0; c < 3; c++) {
+      p[c] = _mix(p[c], q[c], s);
+    }
+    final double ca = math.sqrt(a[1] * a[1] + a[2] * a[2]), cb = math.sqrt(p[1] * p[1] + p[2] * p[2]);
+    final double cs = ca + cb, k = u.view2[3];
+    final double m1 = cs > 1e-9 ? (a[1] * ca + p[1] * cb) / cs : 0.0, m2 = cs > 1e-9 ? (a[2] * ca + p[2] * cb) / cs : 0.0;
+    q[0] = _mix(a[0], math.max(a[0], p[0]), k);
+    q[1] = _mix(a[1], m1, k);
+    q[2] = _mix(a[2], m2, k);
+    _fromLab(q, out);
+  }
+
+  /// One pixel, the same arithmetic as shaders/sky.frag. [x], [y] from the top left, in the units of the width and
+  /// height given to [uniforms]. [out] becomes [r, g, b, a]: display sRGB 0..1, not premultiplied, no dither or grain.
+  void shade(SkyUniforms u, double x, double y, List<double> out) {
+    final double ux = x / u.width, uy = y / u.height;
+    double e, cphi, alpha = 1.0, below = 0.0;
+    if (u.view2[0] < 0.5) {
+      final double t = (u.view[3] - uy) / u.view[3];
+      e = t > 0 ? u.view[2] * math.pow(t, u.view2[1]).toDouble() : 0.0;
+      below = math.max(uy - u.view[3], 0.0);
+      cphi = math.cos(u.view[0] + (ux - 0.5) * u.view[1]);
+    } else {
+      final double px = (x - u.view[0]) / u.view[2], py = (y - u.view[1]) / u.view[2];
+      final double rho = math.sqrt(px * px + py * py), rh = 1 - u.view[3], q = math.max(rho, 1e-5);
+      e = 90 * math.pow(math.max(1 - rho / rh, 0.0), u.view2[1]).toDouble();
+      below = math.max(rho - rh, 0.0);
+      cphi = (px * u.sun[2] + py * u.sun[3]) / q;
+      alpha = 1 - _smoothstep(rh, 1.0, rho);
+    }
+    cphi = _clamp(cphi, -1.0, 1.0);
+    _colourAt(u, e, cphi, out);
+    final double gm = _smoothstep(0.0, u.view2[2], below) * u.ground[3];
+    for (int c = 0; c < 3; c++) {
+      out[c] = _mix(out[c], u.ground[c], gm); // beyond the horizon
+    }
+    if (u.view2[3] > 0 && u.view2[0] < 0.5) _lift(u, uy, cphi, out);
+    for (int c = 0; c < 3; c++) {
+      out[c] = _clamp(_toDisplay(out[c]), 0.0, 1.0);
     }
     out[3] = alpha;
   }

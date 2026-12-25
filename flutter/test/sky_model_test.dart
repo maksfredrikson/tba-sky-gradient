@@ -47,6 +47,9 @@ SkyView _view(Map<String, dynamic>? v) {
     compass: v['compass'] == null ? null : _d(v['compass']),
     top: v['top'] == null ? 90.0 : _d(v['top']),
     horizon: v['horizon'] == null ? 1.0 : _d(v['horizon']),
+    ground: v['ground'] == null ? const <double>[0.102, 0.118, 0.137] : (v['ground'] as List<dynamic>).map(_d).toList(),
+    groundSoft: v['groundSoft'] == null ? 0.12 : _d(v['groundSoft']),
+    lift: v['lift'] == null ? 0.0 : _d(v['lift']),
   );
 }
 

@@ -285,6 +285,8 @@
     ground: [0.102, 0.118, 0.137],  // what lies beyond the horizon, display sRGB 0..1 (the app's black #1A1E23)
     groundMix: 1,       // 0 = keep the horizon colour beyond the horizon, 1 = fade to the ground colour
     groundSoft: 0.12,   // how far the fade to the ground runs: share of the height (window) or of the radius (dome)
+    lift: 0,            // window: 0..1, how far the band from groundSoft above the horizon to groundSoft below it keeps the
+                        // lightness and chroma of its top row on the way to the ground (no grey haze). 0 = off, the picture as before
     cx: 0.5, cy: 0.5,   // dome: centre, as shares of the width and the height
     radius: 0.5,        // dome: radius as a share of the smaller side
     rim: 0.06,          // dome: the part of the radius beyond the horizon, where the disc fades out
@@ -303,7 +305,7 @@
       options: v, viewAzimuth: sunAz + heading,      // the view as asked for, and the compass bearing a window looks along
       res: [width, height],
       view: dome ? [v.cx * width, v.cy * height, R, v.rim] : [heading * DEG, v.span * DEG, v.top, v.horizon],
-      view2: [dome ? 1 : 0, v.curve, Math.max(1e-4, v.groundSoft), 0],
+      view2: [dome ? 1 : 0, v.curve, Math.max(1e-4, v.groundSoft), dome ? 0 : clamp(v.lift || 0, 0, 1)],
       sun: [Math.sin(h), Math.cos(h), Math.sin(az), -Math.cos(az)],
       look: [0, sky.look.grain, sky.look.dither, timeSeed || 0],
       ground: [toLinear(v.ground[0]), toLinear(v.ground[1]), toLinear(v.ground[2]), v.groundMix],
@@ -330,22 +332,9 @@
   /* ---------- one pixel: the reference for the shaders ---------- */
   function kernel(d) { d = Math.abs(d); return d < 1 ? (1.5 * d - 2.5) * d * d + 1 : d < 2 ? ((-0.5 * d + 2.5) * d - 4) * d + 2 : 0; }
   var wAz = new Float64Array(N_AZ), LUMA = [0.2126, 0.7152, 0.0722], KNEE = 0.04;
-  /* x, y in pixels from the top left. out = [r, g, b, a], display sRGB 0..1, not premultiplied, without dither or grain. */
-  function shade(U, x, y, out) {
-    var ux = x / U.width, uy = y / U.height, e, cphi, alpha = 1, below = 0, i, c, k;
-    if (U.view2[0] < 0.5) {
-      var t = (U.view[3] - uy) / U.view[3];
-      e = t > 0 ? U.view[2] * Math.pow(t, U.view2[1]) : 0;
-      below = Math.max(uy - U.view[3], 0);
-      cphi = Math.cos(U.view[0] + (ux - 0.5) * U.view[1]);
-    } else {
-      var px = (x - U.view[0]) / U.view[2], py = (y - U.view[1]) / U.view[2], rho = Math.sqrt(px * px + py * py), rh = 1 - U.view[3], q = Math.max(rho, 1e-5);
-      e = 90 * Math.pow(Math.max(1 - rho / rh, 0), U.view2[1]);
-      below = Math.max(rho - rh, 0);
-      cphi = (px * U.sun[2] + py * U.sun[3]) / q;
-      alpha = 1 - smoothstep(rh, 1, rho);
-    }
-    cphi = clamp(cphi, -1, 1);
+  /* The colour at elevation e (degrees) and angle cosine cphi, after the tone curve: linear, into out[0..2]. */
+  function colourAt(U, e, cphi, out) {
+    var i, c, k;
     var xe = Math.sqrt(clamp(e / 90, 0, 1)) * (N_EL - 1), xa = Math.acos(cphi) / Math.PI * (N_AZ - 1);
     for (k = 0; k < N_AZ; k++) {                                   // around the horizon: the far half mirrors the near half
       var wa = kernel(xa - k);
@@ -376,7 +365,6 @@
     Y = LUMA[0] * col[0] + LUMA[1] * col[1] + LUMA[2] * col[2];
     var kc = Math.pow(Math.max(Y, 1e-6) / U.tone[0], U.tone[1]);
     col[0] *= kc; col[1] *= kc; col[2] *= kc;
-    var gm = smoothstep(0, U.view2[2], below) * U.ground[3];
     var gr = [0, 0, 0];
     /* grade. Where it pushes a channel below zero (the deepest oranges of the brand look are outside sRGB) the channel
        is eased in instead of cut off: a cut leaves a crease, and a crease shows as a line in a smooth gradient. */
@@ -386,10 +374,72 @@
     var Yg = LUMA[0] * gr[0] + LUMA[1] * gr[1] + LUMA[2] * gr[2], hot = Yg * Yg / (Yg * Yg + 9);
     for (c = 0; c < 3; c++) {
       var v = mix(gr[c], Yg, hot);
-      v = 1 - Math.exp(-v);                                                         // tone curve
-      v = mix(v, U.ground[c], gm);                                                  // beyond the horizon
-      out[c] = clamp(toDisplay(v), 0, 1);
+      out[c] = 1 - Math.exp(-v);                                                    // tone curve
     }
+  }
+  /* OKLab, for the band under the horizon (lift) */
+  function toLab(c, o) {
+    var l = Math.cbrt(Math.max(0, 0.4122214708 * c[0] + 0.5363325363 * c[1] + 0.0514459929 * c[2]));
+    var m = Math.cbrt(Math.max(0, 0.2119034982 * c[0] + 0.6806995451 * c[1] + 0.1073969566 * c[2]));
+    var s = Math.cbrt(Math.max(0, 0.0883024619 * c[0] + 0.2817188376 * c[1] + 0.6299787005 * c[2]));
+    o[0] = 0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s;
+    o[1] = 1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s;
+    o[2] = 0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s;
+    return o;
+  }
+  function fromLab(o, c) {
+    var l = o[0] + 0.3963377774 * o[1] + 0.2158037573 * o[2], m = o[0] - 0.1055613458 * o[1] - 0.0638541728 * o[2], s = o[0] - 0.0894841775 * o[1] - 1.2914855480 * o[2];
+    l = l * l * l; m = m * m * m; s = s * s * s;
+    c[0] = clamp(4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s, 0, 1);
+    c[1] = clamp(-1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s, 0, 1);
+    c[2] = clamp(-0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s, 0, 1);
+    return c;
+  }
+  /* lift (window only, view2[3]): in the band from groundSoft above the horizon to groundSoft below it, the colour
+     keeps at least the lightness and the chroma of a straight path in OKLab from the band's top row to its bottom
+     row, so the haze near the horizon does not turn it grey on its way to the ground. Its hue and chroma are the
+     two colours' a, b weighted by their chroma: they change smoothly, with no edge where one becomes the stronger
+     and no sweep through other hues where the two disagree. out: linear. */
+  var liftT = [0, 0, 0], liftB = [0, 0, 0], liftA = [0, 0, 0], liftP = [0, 0, 0], liftQ = [0, 0, 0];
+  function lift(U, uy, cphi, out) {
+    var top = U.view[3] - U.view2[2], s = (uy - top) / (2 * U.view2[2]), c;
+    if (s <= 0 || s >= 1) return;
+    var et = top > 0 ? U.view[2] * Math.pow(U.view2[2] / U.view[3], U.view2[1]) : U.view[2];
+    toLab(out, liftA);
+    colourAt(U, et, cphi, liftT); toLab(liftT, liftP);
+    colourAt(U, 0, cphi, liftB);
+    for (c = 0; c < 3; c++) liftB[c] = mix(liftB[c], U.ground[c], U.ground[3]);
+    toLab(liftB, liftQ);
+    for (c = 0; c < 3; c++) liftP[c] = mix(liftP[c], liftQ[c], s);
+    var ca = Math.hypot(liftA[1], liftA[2]), cb = Math.hypot(liftP[1], liftP[2]);
+    var cs = ca + cb, k = U.view2[3];
+    var m1 = cs > 1e-9 ? (liftA[1] * ca + liftP[1] * cb) / cs : 0, m2 = cs > 1e-9 ? (liftA[2] * ca + liftP[2] * cb) / cs : 0;
+    liftQ[0] = mix(liftA[0], Math.max(liftA[0], liftP[0]), k);
+    liftQ[1] = mix(liftA[1], m1, k);
+    liftQ[2] = mix(liftA[2], m2, k);
+    fromLab(liftQ, out);
+  }
+  /* x, y in pixels from the top left. out = [r, g, b, a], display sRGB 0..1, not premultiplied, without dither or grain. */
+  function shade(U, x, y, out) {
+    var ux = x / U.width, uy = y / U.height, e, cphi, alpha = 1, below = 0, i, c, k;
+    if (U.view2[0] < 0.5) {
+      var t = (U.view[3] - uy) / U.view[3];
+      e = t > 0 ? U.view[2] * Math.pow(t, U.view2[1]) : 0;
+      below = Math.max(uy - U.view[3], 0);
+      cphi = Math.cos(U.view[0] + (ux - 0.5) * U.view[1]);
+    } else {
+      var px = (x - U.view[0]) / U.view[2], py = (y - U.view[1]) / U.view[2], rho = Math.sqrt(px * px + py * py), rh = 1 - U.view[3], q = Math.max(rho, 1e-5);
+      e = 90 * Math.pow(Math.max(1 - rho / rh, 0), U.view2[1]);
+      below = Math.max(rho - rh, 0);
+      cphi = (px * U.sun[2] + py * U.sun[3]) / q;
+      alpha = 1 - smoothstep(rh, 1, rho);
+    }
+    cphi = clamp(cphi, -1, 1);
+    colourAt(U, e, cphi, out);
+    var gm = smoothstep(0, U.view2[2], below) * U.ground[3];
+    for (c = 0; c < 3; c++) out[c] = mix(out[c], U.ground[c], gm);               // beyond the horizon
+    if (U.view2[3] > 0 && U.view2[0] < 0.5) lift(U, uy, cphi, out);
+    for (c = 0; c < 3; c++) out[c] = clamp(toDisplay(out[c]), 0, 1);
     out[3] = alpha;
     return out;
   }
@@ -2138,7 +2188,7 @@
     'uniform vec4 u_res;      // width, height in pixels',
     'uniform vec4 u_view;     // window: heading (rad), span (rad), top elevation (deg), horizon (share of height)',
     '                         // dome:   centre x, centre y, radius (pixels), rim (share of radius)',
-    'uniform vec4 u_view2;    // 0 window or 1 dome, curve, softness of the fade beyond the horizon',
+    'uniform vec4 u_view2;    // 0 window or 1 dome, curve, softness of the fade beyond the horizon, lift of the band (0 off)',
     'uniform vec4 u_sun;      // sin and cos of the sun elevation; dome: unit vector towards the sun on the disc',
     'uniform vec4 u_look;     // -, grain, dither, seed',
     'uniform vec4 u_ground;   // colour beyond the horizon (linear), how much of it',
@@ -2163,28 +2213,8 @@
     '  return fract((p3.x + p3.y) * p3.z);',
     '}',
     '',
-    '/* frag: pixel position from the top left, y down. Returns premultiplied sRGB. */',
-    'vec4 tbaSky(vec2 frag) {',
-    '  vec2 uv = frag / u_res.xy;',
-    '  float e = 0.0;        // elevation above the horizon, degrees',
-    '  float cphi = 1.0;     // cosine of the angle around the horizon, away from the sun',
-    '  float alpha = 1.0;',
-    '  float below = 0.0;    // how far beyond the horizon',
-    '  if (u_view2.x < 0.5) {',
-    '    float t = (u_view.w - uv.y) / u_view.w;',
-    '    if (t > 0.0) e = u_view.z * pow(t, u_view2.y);',
-    '    below = max(uv.y - u_view.w, 0.0);',
-    '    cphi = cos(u_view.x + (uv.x - 0.5) * u_view.y);',
-    '  } else {',
-    '    vec2 p = (frag - u_view.xy) / u_view.z;',
-    '    float rho = length(p);',
-    '    float rh = 1.0 - u_view.w;',
-    '    e = 90.0 * pow(max(1.0 - rho / rh, 0.0), u_view2.y);',
-    '    below = max(rho - rh, 0.0);',
-    '    cphi = dot(p, u_sun.zw) / max(rho, 0.00001);',
-    '    alpha = 1.0 - smoothstep(rh, 1.0, rho);',
-    '  }',
-    '  cphi = clamp(cphi, -1.0, 1.0);',
+    '/* The colour of the sky at elevation e (degrees) and angle cosine cphi, after the tone curve, linear. */',
+    'vec3 tbaColour(float e, float cphi) {',
     '  float xe = sqrt(clamp(e / 90.0, 0.0, 1.0)) * 15.0;',
     '  float xa = acos(cphi) / 3.14159265359 * 8.0;',
     '  float wa[9];',
@@ -2231,13 +2261,79 @@
     '  float Yg = dot(gr, luma);',
     '  gr = mix(gr, vec3(Yg), Yg * Yg / (Yg * Yg + 9.0));',
     '  gr = 1.0 - exp(-gr);',
+    '  return gr;',
+    '}',
+    '',
+    '/* OKLab, for the band under the horizon (lift) */',
+    'vec3 tbaLab(vec3 c) {',
+    '  vec3 l = vec3(dot(c, vec3(0.4122214708, 0.5363325363, 0.0514459929)),',
+    '                dot(c, vec3(0.2119034982, 0.6806995451, 0.1073969566)),',
+    '                dot(c, vec3(0.0883024619, 0.2817188376, 0.6299787005)));',
+    '  l = pow(max(l, 0.0), vec3(1.0 / 3.0));',
+    '  return vec3(dot(l, vec3(0.2104542553, 0.7936177850, -0.0040720468)),',
+    '              dot(l, vec3(1.9779984951, -2.4285922050, 0.4505937099)),',
+    '              dot(l, vec3(0.0259040371, 0.7827717662, -0.8086757660)));',
+    '}',
+    'vec3 tbaRgb(vec3 lab) {',
+    '  vec3 l = vec3(dot(lab, vec3(1.0, 0.3963377774, 0.2158037573)),',
+    '                dot(lab, vec3(1.0, -0.1055613458, -0.0638541728)),',
+    '                dot(lab, vec3(1.0, -0.0894841775, -1.2914855480)));',
+    '  l = l * l * l;',
+    '  return clamp(vec3(dot(l, vec3(4.0767416621, -3.3077115913, 0.2309699292)),',
+    '                    dot(l, vec3(-1.2684380046, 2.6097574011, -0.3413193965)),',
+    '                    dot(l, vec3(-0.0041960863, -0.7034186147, 1.7076147010))), 0.0, 1.0);',
+    '}',
+    '/* lift (window only, u_view2.w, 0 = off): in the band from groundSoft above the horizon to groundSoft below it,',
+    '   the colour keeps at least the lightness and the chroma of a straight path in OKLab from the band\'s top row to',
+    '   its bottom row, so the haze near the horizon does not turn it grey on its way to the ground. Its hue and chroma',
+    '   are the two colours\' a, b weighted by their chroma: they change smoothly, with no edge where one becomes the',
+    '   stronger and no sweep through other hues where the two disagree. */',
+    'vec3 tbaLift(vec3 c, float y, float cphi) {',
+    '  float top = u_view.w - u_view2.z;',
+    '  float s = (y - top) / (2.0 * u_view2.z);',
+    '  if (s <= 0.0 || s >= 1.0) return c;',
+    '  float et = top > 0.0 ? u_view.z * pow(u_view2.z / u_view.w, u_view2.y) : u_view.z;',
+    '  vec3 a = tbaLab(c);',
+    '  vec3 b = mix(tbaLab(tbaColour(et, cphi)), tbaLab(mix(tbaColour(0.0, cphi), u_ground.xyz, u_ground.w)), s);',
+    '  float ca = length(a.yz);',
+    '  float cb = length(b.yz);',
+    '  float cs = ca + cb;',
+    '  vec2 ab = cs > 0.000000001 ? (a.yz * ca + b.yz * cb) / cs : vec2(0.0);',
+    '  vec3 lifted = vec3(max(a.x, b.x), ab);',
+    '  return tbaRgb(mix(a, lifted, u_view2.w));',
+    '}',
+    '',
+    '/* frag: pixel position from the top left, y down. Returns premultiplied sRGB. */',
+    'vec4 tbaSky(vec2 frag) {',
+    '  vec2 uv = frag / u_res.xy;',
+    '  float e = 0.0;        // elevation above the horizon, degrees',
+    '  float cphi = 1.0;     // cosine of the angle around the horizon, away from the sun',
+    '  float alpha = 1.0;',
+    '  float below = 0.0;    // how far beyond the horizon',
+    '  if (u_view2.x < 0.5) {',
+    '    float t = (u_view.w - uv.y) / u_view.w;',
+    '    if (t > 0.0) e = u_view.z * pow(t, u_view2.y);',
+    '    below = max(uv.y - u_view.w, 0.0);',
+    '    cphi = cos(u_view.x + (uv.x - 0.5) * u_view.y);',
+    '  } else {',
+    '    vec2 p = (frag - u_view.xy) / u_view.z;',
+    '    float rho = length(p);',
+    '    float rh = 1.0 - u_view.w;',
+    '    e = 90.0 * pow(max(1.0 - rho / rh, 0.0), u_view2.y);',
+    '    below = max(rho - rh, 0.0);',
+    '    cphi = dot(p, u_sun.zw) / max(rho, 0.00001);',
+    '    alpha = 1.0 - smoothstep(rh, 1.0, rho);',
+    '  }',
+    '  cphi = clamp(cphi, -1.0, 1.0);',
+    '  vec3 gr = tbaColour(e, cphi);',
     '  gr = mix(gr, u_ground.xyz, smoothstep(0.0, u_view2.z, below) * u_ground.w);',
+    '  if (u_view2.w > 0.0 && u_view2.x < 0.5) gr = tbaLift(gr, uv.y, cphi);',
     '  /* sRGB, then noise of one 8-bit step against banding, plus grain */',
     '  vec3 srgb = mix(gr * 12.92, 1.055 * pow(max(gr, 0.0), vec3(1.0 / 2.4)) - 0.055, step(vec3(0.0031308), gr));',
     '  float n = tbaHash(frag + u_look.w) + tbaHash(frag + u_look.w + 61.7) - 1.0;',
     '  srgb = clamp(srgb + n * (u_look.z / 255.0 + u_look.y), 0.0, 1.0);',
     '  return vec4(srgb * alpha, alpha);',
-    '}'
+    '}',
   ].join('\n');
 
   var VERT = 'attribute vec2 a; void main() { gl_Position = vec4(a, 0.0, 1.0); }';

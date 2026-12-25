@@ -11,7 +11,7 @@ out vec4 fragColor;
 uniform vec4 u_res;      // width, height in pixels
 uniform vec4 u_view;     // window: heading (rad), span (rad), top elevation (deg), horizon (share of height)
                          // dome:   centre x, centre y, radius (pixels), rim (share of radius)
-uniform vec4 u_view2;    // 0 window or 1 dome, curve, softness of the fade beyond the horizon
+uniform vec4 u_view2;    // 0 window or 1 dome, curve, softness of the fade beyond the horizon, lift of the band (0 off)
 uniform vec4 u_sun;      // sin and cos of the sun elevation; dome: unit vector towards the sun on the disc
 uniform vec4 u_look;     // -, grain, dither, seed
 uniform vec4 u_ground;   // colour beyond the horizon (linear), how much of it
@@ -36,28 +36,8 @@ float tbaHash(vec2 p) {
   return fract((p3.x + p3.y) * p3.z);
 }
 
-/* frag: pixel position from the top left, y down. Returns premultiplied sRGB. */
-vec4 tbaSky(vec2 frag) {
-  vec2 uv = frag / u_res.xy;
-  float e = 0.0;        // elevation above the horizon, degrees
-  float cphi = 1.0;     // cosine of the angle around the horizon, away from the sun
-  float alpha = 1.0;
-  float below = 0.0;    // how far beyond the horizon
-  if (u_view2.x < 0.5) {
-    float t = (u_view.w - uv.y) / u_view.w;
-    if (t > 0.0) e = u_view.z * pow(t, u_view2.y);
-    below = max(uv.y - u_view.w, 0.0);
-    cphi = cos(u_view.x + (uv.x - 0.5) * u_view.y);
-  } else {
-    vec2 p = (frag - u_view.xy) / u_view.z;
-    float rho = length(p);
-    float rh = 1.0 - u_view.w;
-    e = 90.0 * pow(max(1.0 - rho / rh, 0.0), u_view2.y);
-    below = max(rho - rh, 0.0);
-    cphi = dot(p, u_sun.zw) / max(rho, 0.00001);
-    alpha = 1.0 - smoothstep(rh, 1.0, rho);
-  }
-  cphi = clamp(cphi, -1.0, 1.0);
+/* The colour of the sky at elevation e (degrees) and angle cosine cphi, after the tone curve, linear. */
+vec3 tbaColour(float e, float cphi) {
   float xe = sqrt(clamp(e / 90.0, 0.0, 1.0)) * 15.0;
   float xa = acos(cphi) / 3.14159265359 * 8.0;
   float wa[9];
@@ -104,7 +84,73 @@ vec4 tbaSky(vec2 frag) {
   float Yg = dot(gr, luma);
   gr = mix(gr, vec3(Yg), Yg * Yg / (Yg * Yg + 9.0));
   gr = 1.0 - exp(-gr);
+  return gr;
+}
+
+/* OKLab, for the band under the horizon (lift) */
+vec3 tbaLab(vec3 c) {
+  vec3 l = vec3(dot(c, vec3(0.4122214708, 0.5363325363, 0.0514459929)),
+                dot(c, vec3(0.2119034982, 0.6806995451, 0.1073969566)),
+                dot(c, vec3(0.0883024619, 0.2817188376, 0.6299787005)));
+  l = pow(max(l, 0.0), vec3(1.0 / 3.0));
+  return vec3(dot(l, vec3(0.2104542553, 0.7936177850, -0.0040720468)),
+              dot(l, vec3(1.9779984951, -2.4285922050, 0.4505937099)),
+              dot(l, vec3(0.0259040371, 0.7827717662, -0.8086757660)));
+}
+vec3 tbaRgb(vec3 lab) {
+  vec3 l = vec3(dot(lab, vec3(1.0, 0.3963377774, 0.2158037573)),
+                dot(lab, vec3(1.0, -0.1055613458, -0.0638541728)),
+                dot(lab, vec3(1.0, -0.0894841775, -1.2914855480)));
+  l = l * l * l;
+  return clamp(vec3(dot(l, vec3(4.0767416621, -3.3077115913, 0.2309699292)),
+                    dot(l, vec3(-1.2684380046, 2.6097574011, -0.3413193965)),
+                    dot(l, vec3(-0.0041960863, -0.7034186147, 1.7076147010))), 0.0, 1.0);
+}
+/* lift (window only, u_view2.w, 0 = off): in the band from groundSoft above the horizon to groundSoft below it,
+   the colour keeps at least the lightness and the chroma of a straight path in OKLab from the band's top row to
+   its bottom row, so the haze near the horizon does not turn it grey on its way to the ground. Its hue and chroma
+   are the two colours' a, b weighted by their chroma: they change smoothly, with no edge where one becomes the
+   stronger and no sweep through other hues where the two disagree. */
+vec3 tbaLift(vec3 c, float y, float cphi) {
+  float top = u_view.w - u_view2.z;
+  float s = (y - top) / (2.0 * u_view2.z);
+  if (s <= 0.0 || s >= 1.0) return c;
+  float et = top > 0.0 ? u_view.z * pow(u_view2.z / u_view.w, u_view2.y) : u_view.z;
+  vec3 a = tbaLab(c);
+  vec3 b = mix(tbaLab(tbaColour(et, cphi)), tbaLab(mix(tbaColour(0.0, cphi), u_ground.xyz, u_ground.w)), s);
+  float ca = length(a.yz);
+  float cb = length(b.yz);
+  float cs = ca + cb;
+  vec2 ab = cs > 0.000000001 ? (a.yz * ca + b.yz * cb) / cs : vec2(0.0);
+  vec3 lifted = vec3(max(a.x, b.x), ab);
+  return tbaRgb(mix(a, lifted, u_view2.w));
+}
+
+/* frag: pixel position from the top left, y down. Returns premultiplied sRGB. */
+vec4 tbaSky(vec2 frag) {
+  vec2 uv = frag / u_res.xy;
+  float e = 0.0;        // elevation above the horizon, degrees
+  float cphi = 1.0;     // cosine of the angle around the horizon, away from the sun
+  float alpha = 1.0;
+  float below = 0.0;    // how far beyond the horizon
+  if (u_view2.x < 0.5) {
+    float t = (u_view.w - uv.y) / u_view.w;
+    if (t > 0.0) e = u_view.z * pow(t, u_view2.y);
+    below = max(uv.y - u_view.w, 0.0);
+    cphi = cos(u_view.x + (uv.x - 0.5) * u_view.y);
+  } else {
+    vec2 p = (frag - u_view.xy) / u_view.z;
+    float rho = length(p);
+    float rh = 1.0 - u_view.w;
+    e = 90.0 * pow(max(1.0 - rho / rh, 0.0), u_view2.y);
+    below = max(rho - rh, 0.0);
+    cphi = dot(p, u_sun.zw) / max(rho, 0.00001);
+    alpha = 1.0 - smoothstep(rh, 1.0, rho);
+  }
+  cphi = clamp(cphi, -1.0, 1.0);
+  vec3 gr = tbaColour(e, cphi);
   gr = mix(gr, u_ground.xyz, smoothstep(0.0, u_view2.z, below) * u_ground.w);
+  if (u_view2.w > 0.0 && u_view2.x < 0.5) gr = tbaLift(gr, uv.y, cphi);
   /* sRGB, then noise of one 8-bit step against banding, plus grain */
   vec3 srgb = mix(gr * 12.92, 1.055 * pow(max(gr, 0.0), vec3(1.0 / 2.4)) - 0.055, step(vec3(0.0031308), gr));
   float n = tbaHash(frag + u_look.w) + tbaHash(frag + u_look.w + 61.7) - 1.0;
